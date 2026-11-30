@@ -2,11 +2,15 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
+import '../main.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/biometric_service.dart';
+import '../services/seguimiento_ocular_service.dart';
+import '../services/lectura_voz_service.dart';
 import 'home_view.dart';
 import 'recuperacion_contrasena_view.dart';
 import 'registro_view.dart';
@@ -30,6 +34,9 @@ class _LoginViewState extends State<LoginView> {
   bool _biometriaDisponible = false;
   bool _permitirContrasena = false;
   bool _mostrandoOpciones = false;
+  bool _seguimientoOcular = false;
+  bool _dictadoActivo = false;
+  final SpeechToText _speechToText = SpeechToText();
 
   String? _mensajeErrorGeneral;
   Timer? _timerErrorGeneral;
@@ -48,6 +55,9 @@ class _LoginViewState extends State<LoginView> {
   void initState() {
     super.initState();
     _cargarDatosIniciales();
+    SeguimientoOcularService.instance.estado.addListener(
+      _actualizarEstadoOcular,
+    );
   }
 
   Future<void> _cargarDatosIniciales() async {
@@ -285,6 +295,96 @@ class _LoginViewState extends State<LoginView> {
         ),
       );
     }
+  }
+
+  Future<void> _alternarDictado() async {
+    if (_dictadoActivo) {
+      await _speechToText.stop();
+      if (!mounted) return;
+      setState(() => _dictadoActivo = false);
+      return;
+    }
+
+    final bool disponible = await _speechToText.initialize(
+      onError: (error) {
+        if (mounted) {
+          setState(() => _dictadoActivo = false);
+        }
+      },
+    );
+    if (!disponible || !mounted) {
+      _mostrarErrorGeneral(
+        'El dictado por voz no está disponible en este dispositivo.',
+      );
+      return;
+    }
+
+    await _speechToText.listen(
+      listenOptions: SpeechListenOptions(
+        cancelOnError: true,
+        partialResults: true,
+        localeId: 'es_MX',
+      ),
+      onResult: (resultado) {
+        if (!mounted) return;
+        setState(() {
+          if (_contrasenaFocusNode.hasFocus) {
+            _contrasenaController.text = resultado.recognizedWords;
+          } else {
+            _correoController.text = resultado.recognizedWords;
+          }
+        });
+      },
+    );
+    setState(() => _dictadoActivo = true);
+  }
+
+  void _actualizarEstadoOcular() {
+    if (!mounted) return;
+    setState(() {
+      _seguimientoOcular = SeguimientoOcularService.instance.activo;
+    });
+  }
+
+  Future<void> _alternarSeguimientoOcular() async {
+    if (_seguimientoOcular) {
+      await SeguimientoOcularService.instance.detener();
+      if (!mounted) return;
+      setState(() => _seguimientoOcular = false);
+      return;
+    }
+
+    final bool? aceptado = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Consentimiento de seguimiento ocular'),
+        content: const Text(
+          'La cámara solo se usa en este dispositivo para detectar el rostro '
+          'y parpadeos. No se guardan ni transmiten fotos, vídeos ni datos '
+          'faciales. Se puede detener en cualquier momento.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Aceptar y activar'),
+          ),
+        ],
+      ),
+    );
+
+    if (aceptado != true || !mounted) return;
+
+    SeguimientoOcularService.instance.onDoubleBlink = () {
+      FocusScope.of(context).nextFocus();
+    };
+    final bool activo = await SeguimientoOcularService.instance.activar();
+    if (!mounted) return;
+    setState(() => _seguimientoOcular = activo);
   }
 
   Future<void> _iniciarSesion() async {
@@ -613,6 +713,12 @@ class _LoginViewState extends State<LoginView> {
   @override
   void dispose() {
     _timerErrorGeneral?.cancel();
+    SeguimientoOcularService.instance.estado.removeListener(
+      _actualizarEstadoOcular,
+    );
+    SeguimientoOcularService.instance.onDoubleBlink = null;
+    SeguimientoOcularService.instance.detener();
+    _speechToText.stop();
     _correoController.dispose();
     _contrasenaController.dispose();
     _contrasenaFocusNode.dispose();
@@ -661,11 +767,15 @@ class _LoginViewState extends State<LoginView> {
                     ),
                     const SizedBox(height: 24),
                     Center(
-                      child: Image.asset(
-                        'assets/images/vita_sacra_logo.png',
-                        width: 330,
-                        height: 165,
-                        fit: BoxFit.contain,
+                      child: Semantics(
+                        label: 'Logotipo de Vita Sacra',
+                        image: true,
+                        child: Image.asset(
+                          'assets/images/vita_sacra_logo.png',
+                          width: 330,
+                          height: 165,
+                          fit: BoxFit.contain,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -679,6 +789,57 @@ class _LoginViewState extends State<LoginView> {
                       ),
                     ),
                     const SizedBox(height: 28),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: colores.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: colores.outlineVariant),
+                      ),
+                      child: Column(
+                        children: [
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Lectura en voz alta'),
+                            subtitle: const Text(
+                              'Lee controles y mensajes al activar esta opción.',
+                            ),
+                            value:
+                                VitaSacraApp.of(context)?.lecturaVoz ?? false,
+                            onChanged: (valor) async {
+                              await VitaSacraApp.of(context)
+                                  ?.cambiarLecturaVoz(valor);
+                              if (!valor) {
+                                await LecturaVozService.instance.detener();
+                              }
+                            },
+                          ),
+                          const Divider(height: 1),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Dictado por voz'),
+                            subtitle: Text(
+                              _dictadoActivo
+                                  ? 'Escuchando. Toca el campo que deseas completar.'
+                                  : 'Escribe el correo o contraseña hablando.',
+                            ),
+                            value: _dictadoActivo,
+                            onChanged: (_) => _alternarDictado(),
+                          ),
+                          const Divider(height: 1),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Seguimiento ocular'),
+                            subtitle: Text(
+                              SeguimientoOcularService.instance.estado.value,
+                            ),
+                            value: _seguimientoOcular,
+                            onChanged: (_) => _alternarSeguimientoOcular(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
                     if (_mensajeErrorGeneral != null) ...[
                       Container(
                         padding: const EdgeInsets.symmetric(

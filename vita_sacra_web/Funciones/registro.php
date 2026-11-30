@@ -226,9 +226,15 @@ $csrf = generarCSRF();
     >
 </head>
 <body>
-    <main class="contenedor">
+    <main class="contenedor acceso-auth">
+        <img
+            class="marca-acceso"
+            src="<?php echo escaparRegistro(RUTA_WEB); ?>/Recursos/Vita_Sacra/vita_sacra_logo.png"
+            alt="Logotipo de Vita Sacra"
+        >
         <h1>Crear cuenta</h1>
         <p class="subtitulo">Vita Sacra</p>
+
 
         <?php if ($mensaje !== ''): ?>
             <div class="mensaje mensaje-error" role="alert" aria-live="assertive">
@@ -417,4 +423,5 @@ $csrf = generarCSRF();
         });
     </script>
 </body>
+    <script src="<?php echo escaparRegistro(RUTA_WEB); ?>/Recursos/Scripts/tema.js"></script>
 </html>

@@ -1021,5 +1021,9 @@ unset($_SESSION['flash_modelos_anatomicos']);
                 });
             });
     </script>
+    <script
+        src="<?php echo escaparModelosAnatomicos(RUTA_WEB); ?>/Recursos/Scripts/tema.js"
+        defer
+    ></script>
 </body>
 </html>

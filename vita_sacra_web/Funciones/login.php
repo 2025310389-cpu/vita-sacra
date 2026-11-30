@@ -487,9 +487,30 @@ if (campoGetLogin('registro') === '1') {
     >
 </head>
 <body>
-    <main class="contenedor">
+    <main class="contenedor acceso-auth">
+        <img
+            class="marca-acceso"
+            src="<?php echo escaparLogin(RUTA_WEB); ?>/Recursos/Vita_Sacra/vita_sacra_logo.png"
+            alt="Logotipo de Vita Sacra"
+        >
         <h1>Vita Sacra</h1>
         <p class="subtitulo">Accede a tu cuenta</p>
+
+        <details class="panel-apoyo-accesible" open>
+            <summary>Opciones de apoyo accesible</summary>
+            <div class="controles-apoyo-accesible" role="group" aria-label="Opciones de lectura, dictado y seguimiento">
+                <button type="button" data-accesibilidad="lectura" aria-pressed="false">
+                    Lectura en voz alta
+                </button>
+                <button type="button" data-accesibilidad="dictado" aria-pressed="false">
+                    Dictado por voz
+                </button>
+                <button type="button" data-accesibilidad="ocular" aria-pressed="false">
+                    Seguimiento ocular
+                </button>
+                <p class="estado-ocular" role="status" aria-live="polite">Seguimiento desactivado.</p>
+            </div>
+        </details>
 
         <?php if ($mensaje !== ''): ?>
             <div
@@ -884,4 +905,5 @@ if (campoGetLogin('registro') === '1') {
         <?php endif; ?>
     </main>
 </body>
+    <script src="<?php echo escaparLogin(RUTA_WEB); ?>/Recursos/Scripts/tema.js"></script>
 </html>

@@ -403,17 +403,21 @@ class ComentarioCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme colores = Theme.of(context).colorScheme;
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _construirEncabezado(context),
-            const SizedBox(height: 14),
-            Text(
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colores.outlineVariant)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _construirEncabezado(context),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.only(left: 54),
+            child: Text(
               _obtenerContenido(),
               style: TextStyle(
                 fontSize: 14,
@@ -421,14 +425,16 @@ class ComentarioCard extends StatelessWidget {
                 color: colores.onSurface,
               ),
             ),
-            _construirAdjuntos(context),
-            if (mostrarOpciones) ...[
-              const SizedBox(height: 14),
-              const Divider(),
-              _construirAcciones(context),
-            ],
+          ),
+          _construirAdjuntos(context),
+          if (mostrarOpciones) ...[
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(left: 42),
+              child: _construirAcciones(context),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

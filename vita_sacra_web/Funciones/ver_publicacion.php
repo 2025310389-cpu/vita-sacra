@@ -878,7 +878,7 @@ $urlApoyoAutor = $publicacion
 
                             <fieldset class="escala-estrellas">
                                 <legend>Selecciona de 1 a 5 estrellas</legend>
-                                <?php for ($estrella = 5; $estrella >= 1; $estrella--): ?>
+                                <?php for ($estrella = 1; $estrella <= 5; $estrella++): ?>
                                     <input
                                         type="radio"
                                         id="estrella-<?php echo $estrella; ?>"
@@ -931,19 +931,32 @@ $urlApoyoAutor = $publicacion
                             Todavía no hay comentarios aprobados.
                         </div>
                     <?php else: ?>
-                        <div class="actividad-admin">
+                        <div class="lista-comentarios-youtube">
                             <?php foreach ($comentarios as $comentario): ?>
-                                <article class="tarjeta-actividad">
-                                    <p>
-                                        <strong>
-                                            <?php echo escaparDetallePublicacion($comentario['usuario'] ?? 'Usuario'); ?>
-                                        </strong>
-                                        · <?php echo escaparDetallePublicacion(fechaDetallePublicacion($comentario['fecha'])); ?>
-                                    </p>
+                                <?php
+                                $nombreComentario =
+                                    (string)($comentario['usuario'] ?? 'Usuario');
+                                $letraComentario =
+                                    mb_substr(trim($nombreComentario), 0, 1, 'UTF-8');
+                                ?>
+                                <article class="comentario-youtube">
+                                    <span
+                                        class="comentario-youtube__avatar"
+                                        aria-hidden="true"
+                                    ><?php echo escaparDetallePublicacion(strtoupper($letraComentario)); ?></span>
+                                    <div>
+                                        <div class="comentario-youtube__cabecera">
+                                            <strong>
+                                                <?php echo escaparDetallePublicacion($nombreComentario); ?>
+                                            </strong>
+                                            <span class="comentario-youtube__fecha">
+                                                <?php echo escaparDetallePublicacion(fechaDetallePublicacion($comentario['fecha'])); ?>
+                                            </span>
+                                        </div>
                                     <?php if ($comentario['com_padre_id'] !== null): ?>
                                         <span class="estado">Respuesta</span>
                                     <?php endif; ?>
-                                    <p>
+                                    <p class="comentario-youtube__contenido">
                                         <?php echo nl2br(escaparDetallePublicacion($comentario['comentario'])); ?>
                                     </p>
 
@@ -952,12 +965,15 @@ $urlApoyoAutor = $publicacion
                                         || $idUsuario !== (int)$comentario['usr_id'];
                                     ?>
                                     <?php if ($puedeReportarComentario): ?>
-                                        <a
-                                            href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/reportar_contenido.php?tipo=comentario&id=<?php echo (int)$comentario['id_com']; ?>"
-                                        >
-                                            Reportar comentario
-                                        </a>
+                                        <div class="comentario-youtube__acciones">
+                                            <a
+                                                href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/reportar_contenido.php?tipo=comentario&id=<?php echo (int)$comentario['id_com']; ?>"
+                                            >
+                                                Reportar
+                                            </a>
+                                        </div>
                                     <?php endif; ?>
+                                    </div>
                                 </article>
                             <?php endforeach; ?>
                         </div>
@@ -1018,6 +1034,42 @@ $urlApoyoAutor = $publicacion
             de un profesional de la salud.
         </p>
     </footer>
+
+    <script>
+        (() => {
+            const escala = document.querySelector('.escala-estrellas');
+            if (!escala) return;
+
+            const radios = Array.from(
+                escala.querySelectorAll('input[type="radio"][name="estrellas"]')
+            );
+
+            function actualizarEstrellas(valor) {
+                radios.forEach((radio) => {
+                    const etiqueta = escala.querySelector(
+                        `label[for="${radio.id}"]`
+                    );
+                    if (!etiqueta) return;
+
+                    const activa = Number(radio.value) <= Number(valor);
+                    etiqueta.classList.toggle('activa', activa);
+                    radio.setAttribute(
+                        'aria-checked',
+                        radio.checked ? 'true' : 'false'
+                    );
+                });
+            }
+
+            const seleccionada = radios.find((radio) => radio.checked);
+            actualizarEstrellas(seleccionada ? seleccionada.value : 0);
+
+            radios.forEach((radio) => {
+                radio.addEventListener('change', () => {
+                    actualizarEstrellas(radio.value);
+                });
+            });
+        })();
+    </script>
 
     <script
         src="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Recursos/Scripts/tema.js"

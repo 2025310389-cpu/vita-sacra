@@ -5,6 +5,10 @@ import 'config/app_theme.dart';
 import 'views/splash_view.dart';
 
 const String _claveTemaPreferido = 'vita_sacra_theme_mode';
+const String _claveTemaDaltonico = 'vita_sacra_theme_daltonico';
+const String _claveAltoContraste = 'vita_sacra_alto_contraste';
+const String _claveTamanoTexto = 'vita_sacra_tamano_texto';
+const String _claveLecturaVoz = 'vita_sacra_lectura_voz';
 
 // Punto de entrada de la aplicacion.
 Future<void> main() async {
@@ -33,14 +37,26 @@ class VitaSacraApp extends StatefulWidget {
 // Estado principal de la aplicacion.
 class VitaSacraAppState extends State<VitaSacraApp> {
   late ThemeMode _temaActual;
+  bool _temaDaltonico = false;
+  bool _altoContraste = false;
+  double _factorTexto = 1.0;
+  bool _lecturaVoz = false;
 
   // Consultar el tema seleccionado.
   ThemeMode get temaActual => _temaActual;
+  bool get temaDaltonico => _temaDaltonico;
+  bool get altoContraste => _altoContraste;
+  double get factorTexto => _factorTexto;
+  bool get lecturaVoz => _lecturaVoz;
 
   @override
   void initState() {
     super.initState();
     _temaActual = _leerTemaGuardado();
+    _temaDaltonico = widget.preferencias?.getBool(_claveTemaDaltonico) ?? false;
+    _altoContraste = widget.preferencias?.getBool(_claveAltoContraste) ?? false;
+    _factorTexto = widget.preferencias?.getDouble(_claveTamanoTexto) ?? 1.0;
+    _lecturaVoz = widget.preferencias?.getBool(_claveLecturaVoz) ?? false;
   }
 
   ThemeMode _leerTemaGuardado() {
@@ -87,14 +103,53 @@ class VitaSacraAppState extends State<VitaSacraApp> {
     });
   }
 
+  Future<void> cambiarTemaDaltonico(bool activo) async {
+    await widget.preferencias?.setBool(_claveTemaDaltonico, activo);
+    if (!mounted) return;
+    setState(() => _temaDaltonico = activo);
+  }
+
+  Future<void> cambiarAltoContraste(bool activo) async {
+    await widget.preferencias?.setBool(_claveAltoContraste, activo);
+    if (!mounted) return;
+    setState(() => _altoContraste = activo);
+  }
+
+  Future<void> cambiarTamanoTexto(double factor) async {
+    await widget.preferencias?.setDouble(_claveTamanoTexto, factor);
+    if (!mounted) return;
+    setState(() => _factorTexto = factor);
+  }
+
+  Future<void> cambiarLecturaVoz(bool activa) async {
+    await widget.preferencias?.setBool(_claveLecturaVoz, activa);
+    if (!mounted) return;
+    setState(() => _lecturaVoz = activa);
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Vita Sacra',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.temaClaro,
-      darkTheme: AppTheme.temaOscuro,
+      theme: _temaDaltonico
+          ? AppTheme.temaDaltonicoClaro(altoContraste: _altoContraste)
+          : (_altoContraste
+                ? AppTheme.temaClaroAltoContraste
+                : AppTheme.temaClaro),
+      darkTheme: _temaDaltonico
+          ? AppTheme.temaDaltonicoOscuro(altoContraste: _altoContraste)
+          : (_altoContraste
+                ? AppTheme.temaOscuroAltoContraste
+                : AppTheme.temaOscuro),
       themeMode: _temaActual,
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(_factorTexto)),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const SplashView(),
     );
   }

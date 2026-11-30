@@ -124,15 +124,6 @@ function vitaSacraRenderCabecera(
         </nav>
 
         <div class="acciones-global">
-            <button
-                type="button"
-                class="boton boton-secundario boton-tema"
-                id="cambiarTema"
-                aria-pressed="false"
-            >
-                Cambiar tema
-            </button>
-
             <?php if ($esVisitante): ?>
                 <div class="identidad-global identidad-visitante">
                     <span class="nombre-global">
@@ -156,10 +147,13 @@ function vitaSacraRenderCabecera(
                     Crear cuenta
                 </a>
             <?php else: ?>
-                <details class="menu-cuenta-global">
-                    <summary
+                <div class="menu-cuenta-global">
+                    <button
+                        type="button"
                         class="identidad-global resumen-cuenta-global"
-                        aria-label="Abrir menú de cuenta"
+                        id="abrir-menu-cuenta"
+                        aria-haspopup="dialog"
+                        aria-controls="menu-cuenta-dialog"
                     >
                         <span class="nombre-global">
                             <?php echo vitaSacraEscaparCabecera($nombreUsuario); ?>
@@ -167,9 +161,13 @@ function vitaSacraRenderCabecera(
                         <span class="rol-global">
                             <?php echo vitaSacraEscaparCabecera($etiquetasRol[$rol]); ?>
                         </span>
-                    </summary>
+                    </button>
 
-                    <div class="panel-cuenta-global">
+                    <dialog class="panel-cuenta-global" id="menu-cuenta-dialog" aria-labelledby="titulo-menu-cuenta">
+                        <div class="encabezado-panel-cuenta">
+                            <h2 id="titulo-menu-cuenta">Mi cuenta y accesibilidad</h2>
+                            <button type="button" class="cerrar-panel-cuenta" id="cerrar-menu-cuenta" aria-label="Cerrar menú de cuenta">×</button>
+                        </div>
                         <div class="datos-cuenta-global">
                             <strong>
                                 <?php echo vitaSacraEscaparCabecera($nombreUsuario); ?>
@@ -177,6 +175,21 @@ function vitaSacraRenderCabecera(
                             <span>
                                 <?php echo vitaSacraEscaparCabecera($etiquetasRol[$rol]); ?>
                             </span>
+                        </div>
+
+                        <div class="panel-accesibilidad-cuenta" aria-label="Preferencias de apariencia y voz">
+                            <button type="button" id="cambiarTema" data-tema aria-pressed="false">Modo oscuro</button>
+                            <button type="button" data-accesibilidad="daltonico" aria-pressed="false">Tema daltonismo</button>
+                            <button type="button" data-accesibilidad="contraste" aria-pressed="false">Alto contraste</button>
+                            <button type="button" data-accesibilidad="texto-normal" aria-pressed="true">Texto normal</button>
+                            <button type="button" data-accesibilidad="texto-grande" aria-pressed="false">Texto grande</button>
+                            <button type="button" data-accesibilidad="texto-muy-grande" aria-pressed="false">Texto muy grande</button>
+                            <button type="button" data-accesibilidad="lectura" aria-pressed="false">Lectura en voz alta</button>
+                            <button type="button" data-accesibilidad="dictado" aria-pressed="false">Dictado por voz</button>
+                            <button type="button" data-accesibilidad="ocular" aria-pressed="false">
+                                Activar seguimiento ocular
+                            </button>
+                            <p class="estado-ocular" role="status" aria-live="polite">Seguimiento desactivado.</p>
                         </div>
 
                         <a
@@ -208,8 +221,8 @@ function vitaSacraRenderCabecera(
                                 Cerrar sesión
                             </button>
                         </form>
-                    </div>
-                </details>
+                    </dialog>
+                </div>
             <?php endif; ?>
         </div>
     </header>

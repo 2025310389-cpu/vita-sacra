@@ -142,10 +142,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $consultaRol = $mysqli->prepare(
-                "SELECT id_rol
+                "SELECT id_rol, LOWER(nombre) AS nombre
                  FROM roles
                  WHERE id_rol = ?
-                   AND LOWER(nombre) = 'autor'
+                   AND LOWER(nombre) IN ('autor', 'anunciante')
                  LIMIT 1"
             );
 
@@ -162,9 +162,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $rolesVigentes = obtenerRolesActuales($mysqli);
 
-            if (in_array('autor', $rolesVigentes, true)) {
+            $nombreRolSolicitado = strtolower((string)($rol['nombre'] ?? ''));
+            if (in_array($nombreRolSolicitado, $rolesVigentes, true)) {
                 throw new DomainException(
-                    'Tu cuenta ya cuenta con el rol de autor.'
+                    'Tu cuenta ya cuenta con el rol solicitado.'
                 );
             }
 
@@ -257,7 +258,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $mysqli->commit();
 
             $tipoFlash = 'exito';
-            $mensajeFlash = 'Tu solicitud de rol de autor fue enviada para revisión.';
+            $mensajeFlash = 'Tu solicitud de rol de ' . $nombreRolSolicitado . ' fue enviada para revisión.';
         } catch (DomainException $error) {
             $mysqli->rollback();
             $mensajeFlash = $error->getMessage();
@@ -287,16 +288,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     redirigirSolicitudRol();
 }
 
-$consultaRolAutor = $mysqli->prepare(
+$consultaRolesSolicitables = $mysqli->prepare(
     "SELECT id_rol, nombre
      FROM roles
-     WHERE LOWER(nombre) = 'autor'
-     LIMIT 1"
+     WHERE LOWER(nombre) IN ('autor', 'anunciante')
+     ORDER BY FIELD(LOWER(nombre), 'autor', 'anunciante')"
 );
 
-$consultaRolAutor->execute();
-$rolAutor = $consultaRolAutor->get_result()->fetch_assoc();
-$consultaRolAutor->close();
+$consultaRolesSolicitables->execute();
+$rolesSolicitables = $consultaRolesSolicitables
+    ->get_result()
+    ->fetch_all(MYSQLI_ASSOC);
+$consultaRolesSolicitables->close();
 
 $categorias = $mysqli->query(
     "SELECT id_categoria, nombre, descripcion
@@ -402,9 +405,9 @@ require_once __DIR__ . '/componentes/cabecera.php';
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta
         name="description"
-        content="Solicita el rol de autor y consulta el estado de tus solicitudes en Vita Sacra."
+        content="Solicita el rol de autor o anunciante y consulta el estado de tus solicitudes en Vita Sacra."
     >
-    <title>Solicitud de autor | Vita Sacra</title>
+    <title>Solicitud de rol adicional | Vita Sacra</title>
     <link
         rel="stylesheet"
         href="<?php echo escaparSolicitudRol(RUTA_WEB); ?>/Recursos/Estilos/styles.css"
@@ -423,10 +426,10 @@ require_once __DIR__ . '/componentes/cabecera.php';
     <main class="contenedor-admin">
         <section class="presentacion-admin">
             <div>
-                <h1>Solicitud de autor</h1>
+                <h1>Solicitar un rol adicional</h1>
                 <p>
-                    Solicita acceso para crear contenido educativo.
-                    La aprobación no representa una acreditación médica.
+                    Puedes solicitar el rol de autor o anunciante.
+                    Tu cuenta comenzará y continuará como usuario normal hasta que un administrador apruebe la solicitud.
                 </p>
             </div>
         </section>
@@ -442,15 +445,22 @@ require_once __DIR__ . '/componentes/cabecera.php';
             </div>
         <?php endif; ?>
 
-        <?php if (!in_array('autor', $rolesActuales, true)): ?>
+        <?php
+        $rolesSolicitablesPendientes = array_filter(
+            $rolesSolicitables,
+            static function (array $rol) use ($rolesActuales): bool {
+                return !in_array(strtolower((string)$rol['nombre']), $rolesActuales, true);
+            }
+        );
+        ?>
+        <?php if ($rolesSolicitablesPendientes !== []): ?>
             <section class="seccion-admin">
                 <article class="tarjeta-actividad">
-                    <h2>Solicitar rol de autor</h2>
+                    <h2>Solicitar rol adicional</h2>
 
-                    <?php if (!$rolAutor): ?>
+                    <?php if ($rolesSolicitables === []): ?>
                         <p>
-                            El rol de autor no está configurado en la base
-                            de datos.
+                            Los roles solicitables no están configurados en la base de datos.
                         </p>
                     <?php elseif ($categorias === []): ?>
                         <p>
@@ -469,11 +479,14 @@ require_once __DIR__ . '/componentes/cabecera.php';
                                 name="csrf_token"
                                 value="<?php echo escaparSolicitudRol($csrf); ?>"
                             >
-                            <input
-                                type="hidden"
-                                name="rol_id"
-                                value="<?php echo (int)$rolAutor['id_rol']; ?>"
-                            >
+                            <label for="rol_id">Tipo de rol</label>
+                            <select id="rol_id" name="rol_id" required>
+                                <?php foreach ($rolesSolicitablesPendientes as $rolSolicitable): ?>
+                                    <option value="<?php echo (int)$rolSolicitable['id_rol']; ?>">
+                                        <?php echo escaparSolicitudRol(ucfirst((string)$rolSolicitable['nombre'])); ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
 
                             <label for="motivo">
                                 Motivación para solicitar el rol
@@ -574,9 +587,9 @@ require_once __DIR__ . '/componentes/cabecera.php';
         <?php else: ?>
             <section class="seccion-admin">
                 <article class="tarjeta-actividad">
-                    <h2>Ya tienes el rol de autor</h2>
+                    <h2>Ya cuentas con los roles adicionales disponibles</h2>
                     <p>
-                        Puedes gestionar tus borradores desde
+                        Si tienes el rol de autor, puedes gestionar tus borradores desde
                         <a
                             href="<?php
                             echo escaparSolicitudRol(

@@ -212,6 +212,16 @@ class _RecuperacionContrasenaViewState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Semantics(
+                      label: 'Logotipo de Vita Sacra',
+                      image: true,
+                      child: Image.asset(
+                        'assets/images/vita_sacra_logo.png',
+                        height: 130,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     Icon(
                       Icons.lock_reset_outlined,
                       size: 78,

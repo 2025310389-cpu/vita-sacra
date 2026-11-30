@@ -862,7 +862,7 @@ $urlApoyoAutor = $publicacion
 
                         <form
                             class="formulario-valoracion"
-                            action="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/valorar_publicacion.php"
+                            action="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/registrar_valoracion.php"
                             method="POST"
                         >
                             <input

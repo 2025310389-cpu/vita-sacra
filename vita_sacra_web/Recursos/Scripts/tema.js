@@ -251,9 +251,9 @@
             await videoSeguimiento.play();
 
             actualizarEstadoOcular('Cargando modelo local de seguimiento...', false);
-            var vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/vision_bundle.mjs');
+            var vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs');
             var files = await vision.FilesetResolver.forVisionTasks(
-                'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm'
+                'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm'
             );
 
             detectorSeguimiento = await vision.FaceLandmarker.createFromOptions(files, {

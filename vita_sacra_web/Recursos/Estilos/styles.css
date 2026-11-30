@@ -1509,6 +1509,49 @@ form > input[type="submit"] {
     transform: translate(-50%, -50%);
 }
 
+.calibracion-ocular {
+    position: fixed;
+    z-index: 10000;
+    inset: 0;
+    pointer-events: none;
+}
+
+.punto-calibracion-ocular {
+    position: absolute;
+    width: 30px;
+    height: 30px;
+    border: 4px solid #ffffff;
+    border-radius: 50%;
+    background: #075b82;
+    box-shadow: 0 0 0 5px #9c2f23, 0 2px 12px rgb(0 0 0 / 55%);
+    transform: translate(-50%, -50%);
+}
+
+.cancelar-calibracion-ocular {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    min-height: 44px;
+    pointer-events: auto;
+}
+
+.seleccion-ocular {
+    outline: 4px solid #e08b00 !important;
+    outline-offset: 3px !important;
+}
+
+.solo-lectores {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
 .dialogo-consentimiento-ocular {
     width: min(520px, calc(100vw - 32px));
     max-height: calc(100vh - 32px);

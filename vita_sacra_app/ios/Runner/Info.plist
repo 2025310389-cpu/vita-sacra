@@ -49,6 +49,12 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Vita Sacra usa la cámara solo al aceptar el seguimiento ocular local; no guarda ni transmite imágenes.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Vita Sacra usa el micrófono solo al activar explícitamente el dictado por voz.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Vita Sacra reconoce dictado por voz en el dispositivo cuando el usuario lo activa.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

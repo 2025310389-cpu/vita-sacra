@@ -213,7 +213,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         }
 
-        if (strtolower($solicitud['nombre_rol']) !== 'autor') {
+        if (!in_array(strtolower($solicitud['nombre_rol']), ['autor', 'anunciante'], true)) {
             throw new DomainException(
                 'El rol solicitado no puede aprobarse desde este flujo.'
             );
@@ -391,7 +391,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['flash_revision_roles'] = [
             'tipo' => 'exito',
             'mensaje' => $nuevoEstado === 'aprobada'
-                ? 'Solicitud aprobada. Se asignó el rol de autor y se invalidaron las sesiones anteriores.'
+                ? 'Solicitud aprobada. Se asignó el rol solicitado y se invalidaron las sesiones anteriores.'
                 : 'Solicitud rechazada. La decisión quedó registrada.'
         ];
     } catch (DomainException $error) {

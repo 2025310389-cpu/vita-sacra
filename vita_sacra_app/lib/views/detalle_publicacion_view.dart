@@ -1,11 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../main.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import '../services/lectura_voz_service.dart';
 import '../widgets/compartir_publicacion_button.dart';
 import 'anatomia_3d_view.dart';
 import 'comentarios_view.dart';
+
+bool estrellaSeleccionada(int estrella, int? valorSeleccionado) {
+  return valorSeleccionado != null &&
+      estrella >= 1 &&
+      estrella <= 5 &&
+      estrella <= valorSeleccionado;
+}
 
 // Pantalla de detalle de una publicacion.
 class DetallePublicacionView extends StatefulWidget {
@@ -32,6 +41,11 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
   bool _guardando = false;
   String? _error;
   String? _errorBloques;
+  int? _miValoracion;
+  double _promedioValoracion = 0;
+  int _totalValoraciones = 0;
+  bool _enviandoValoracion = false;
+  bool _sesionActivaValoracion = false;
 
   // Identificador de la ultima solicitud.
   int _numeroSolicitud = 0;
@@ -144,6 +158,7 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
         _errorBloques = errorBloques;
         _cargando = false;
       });
+      await _cargarValoraciones(idBlog);
     } on ApiException catch (error) {
       if (!mounted || solicitud != _numeroSolicitud) {
         return;
@@ -170,6 +185,104 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
   }
 
   // Obtener un campo de texto de la publicacion.
+  Future<void> _cargarValoraciones(int idBlog) async {
+    try {
+      final dynamic resumen = await _apiService.get(
+        '/interacciones/valoraciones/$idBlog',
+      );
+      if (resumen is Map) {
+        final dynamic promedio = resumen['promedio_estrellas'];
+        final dynamic total = resumen['total_valoraciones'];
+        if (mounted) {
+          setState(() {
+            _promedioValoracion = promedio is num ? promedio.toDouble() : 0;
+            _totalValoraciones = total is num ? total.toInt() : 0;
+          });
+        }
+      }
+
+      final String? token = await _authService.obtenerToken();
+      if (token == null) {
+        if (mounted) {
+          setState(() {
+            _miValoracion = null;
+            _sesionActivaValoracion = false;
+          });
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() => _sesionActivaValoracion = true);
+      }
+
+      try {
+        final dynamic propia = await _apiService.get(
+          '/interacciones/mi-valoracion/$idBlog',
+          token: token,
+        );
+        if (propia is Map && mounted) {
+          final dynamic estrellas = propia['estrellas'];
+          setState(() {
+            _miValoracion = estrellas is num
+                ? estrellas.toInt().clamp(1, 5)
+                : null;
+          });
+        }
+      } on ApiException catch (error) {
+        if (mounted && error.codigoEstado == 404 && idBlog == widget.idBlog) {
+          setState(() => _miValoracion = null);
+        }
+      }
+    } catch (_) {
+      // La valoración no bloquea la lectura de la publicación.
+    }
+  }
+
+  Future<void> _guardarValoracion(int estrellas) async {
+    if (_enviandoValoracion) return;
+    final int? idBlog = _convertirEntero(widget.idBlog);
+    if (idBlog == null) return;
+
+    setState(() {
+      _miValoracion = estrellas;
+      _enviandoValoracion = true;
+    });
+
+    try {
+      final String token =
+          await _authService.obtenerToken() ??
+          (throw const ApiException('Inicia sesión para valorar.'));
+      await _apiService.post(
+        '/interacciones/valorar',
+        datos: {'blog_id': idBlog, 'estrellas': estrellas},
+        token: token,
+      );
+      await _cargarValoraciones(idBlog);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Valoración guardada correctamente'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } on ApiException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.mensaje)));
+      }
+    } finally {
+      if (mounted) setState(() => _enviandoValoracion = false);
+    }
+  }
+
+  int? _convertirEntero(dynamic valor) {
+    final int? entero = valor is int
+        ? valor
+        : int.tryParse(valor?.toString().trim() ?? '');
+    return entero != null && entero > 0 ? entero : null;
+  }
+
   String _obtenerTexto(String campo, {String alternativo = ''}) {
     final dynamic valor = _publicacion?[campo];
 
@@ -634,6 +747,71 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
   }
 
   // Construir la informacion del articulo.
+  Widget _construirValoracion(ColorScheme colores) {
+    final String resumen = _totalValoraciones == 0
+        ? 'Sin valoraciones'
+        : '${_promedioValoracion.toStringAsFixed(1)} / 5 · $_totalValoraciones '
+              '${_totalValoraciones == 1 ? 'valoración' : 'valoraciones'}';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colores.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colores.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Valoración educativa',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: colores.onSurface,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(resumen, style: TextStyle(color: colores.onSurfaceVariant)),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.start,
+            children: List.generate(5, (indice) {
+              final int estrella = indice + 1;
+              final bool activa = estrellaSeleccionada(estrella, _miValoracion);
+              return Semantics(
+                label: '$estrella ${estrella == 1 ? 'estrella' : 'estrellas'}',
+                button: true,
+                selected: _miValoracion == estrella,
+                child: IconButton(
+                  tooltip: '$estrella estrellas',
+                  onPressed: _enviandoValoracion || !_sesionActivaValoracion
+                      ? null
+                      : () => _guardarValoracion(estrella),
+                  icon: Icon(
+                    activa ? Icons.star_rounded : Icons.star_outline_rounded,
+                    size: 34,
+                    color: activa ? const Color(0xFFC99A45) : colores.outline,
+                  ),
+                ),
+              );
+            }),
+          ),
+          if (_miValoracion != null)
+            Text(
+              'Tu valoración actual: $_miValoracion de 5.',
+              style: TextStyle(fontSize: 12, color: colores.onSurfaceVariant),
+            ),
+          if (!_sesionActivaValoracion)
+            Text(
+              'Inicia sesión para registrar o cambiar tu valoración.',
+              style: TextStyle(fontSize: 12, color: colores.onSurfaceVariant),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _construirDetalle() {
     final ColorScheme colores = Theme.of(context).colorScheme;
 
@@ -836,6 +1014,10 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
 
           const SizedBox(height: 30),
 
+          _construirValoracion(colores),
+
+          const SizedBox(height: 20),
+
           // Accesos a comentarios y guardados.
           Row(
             children: [
@@ -922,6 +1104,22 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
     super.dispose();
   }
 
+  Future<void> _leerArticulo() async {
+    if (_publicacion == null) return;
+    final List<String> partes = [
+      _obtenerTexto('titulo', alternativo: 'Artículo'),
+      _obtenerTexto('descripcion'),
+      _obtenerTexto('advertencia'),
+    ];
+
+    for (final bloque in _bloques) {
+      final String contenido = (bloque['contenido'] ?? '').toString().trim();
+      if (contenido.isNotEmpty) partes.add(contenido);
+    }
+
+    await LecturaVozService.instance.leer(partes.join('. '));
+  }
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colores = Theme.of(context).colorScheme;
@@ -934,6 +1132,12 @@ class _DetallePublicacionViewState extends State<DetallePublicacionView> {
         title: const Text('Detalle de publicacion'),
         centerTitle: true,
         actions: [
+          if (VitaSacraApp.of(context)?.lecturaVoz == true)
+            IconButton(
+              tooltip: 'Leer artículo en voz alta',
+              onPressed: _leerArticulo,
+              icon: const Icon(Icons.volume_up_outlined),
+            ),
           if (_publicacion != null)
             CompartirPublicacionButton(
               titulo: _obtenerTexto(

@@ -358,11 +358,15 @@ class _RegistroViewState extends State<RegistroView> {
                           ),
                           const SizedBox(height: 18),
                           Center(
-                            child: Image.asset(
-                              'assets/images/vita_sacra_logo.png',
-                              width: 290,
-                              height: 145,
-                              fit: BoxFit.contain,
+                            child: Semantics(
+                              label: 'Logotipo de Vita Sacra',
+                              image: true,
+                              child: Image.asset(
+                                'assets/images/vita_sacra_logo.png',
+                                width: 290,
+                                height: 145,
+                                fit: BoxFit.contain,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 2),

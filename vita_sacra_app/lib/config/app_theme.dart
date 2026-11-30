@@ -59,6 +59,60 @@ class AppTheme {
     return _crearTema(esquema: esquema, esOscuro: true);
   }
 
+  static ThemeData temaDaltonicoClaro({bool altoContraste = false}) {
+    final esquema = ColorScheme(
+      brightness: Brightness.light,
+      primary: altoContraste
+          ? const Color(0xFF000000)
+          : const Color(0xFF075B82),
+      onPrimary: const Color(0xFFFFFFFF),
+      primaryContainer: const Color(0xFFDCEAF2),
+      onPrimaryContainer: const Color(0xFF12324A),
+      secondary: const Color(0xFF996D00),
+      onSecondary: const Color(0xFFFFFFFF),
+      secondaryContainer: const Color(0xFFFFE4A3),
+      onSecondaryContainer: const Color(0xFF4B3900),
+      surface: altoContraste
+          ? const Color(0xFFFFFFFF)
+          : const Color(0xFFF4F7F8),
+      onSurface: altoContraste
+          ? const Color(0xFF000000)
+          : const Color(0xFF17242D),
+      error: const Color(0xFF9C2F23),
+      onError: const Color(0xFFFFFFFF),
+    );
+    return _crearTema(esquema: esquema, esOscuro: false);
+  }
+
+  static ThemeData temaDaltonicoOscuro({bool altoContraste = false}) {
+    final esquema = ColorScheme(
+      brightness: Brightness.dark,
+      primary: altoContraste
+          ? const Color(0xFFFFFFFF)
+          : const Color(0xFF67B7DA),
+      onPrimary: const Color(0xFF10181C),
+      primaryContainer: const Color(0xFF234656),
+      onPrimaryContainer: const Color(0xFFD9EDF7),
+      secondary: const Color(0xFFF0C36A),
+      onSecondary: const Color(0xFF10181C),
+      secondaryContainer: const Color(0xFF59451E),
+      onSecondaryContainer: const Color(0xFFFFE6A8),
+      surface: altoContraste
+          ? const Color(0xFF000000)
+          : const Color(0xFF10181C),
+      onSurface: const Color(0xFFFFFFFF),
+      error: const Color(0xFFFFB4A8),
+      onError: const Color(0xFF680003),
+    );
+    return _crearTema(esquema: esquema, esOscuro: true);
+  }
+
+  static ThemeData get temaClaroAltoContraste =>
+      temaDaltonicoClaro(altoContraste: true);
+
+  static ThemeData get temaOscuroAltoContraste =>
+      temaDaltonicoOscuro(altoContraste: true);
+
   // Construir la configuracion visual compartida.
   static ThemeData _crearTema({
     required ColorScheme esquema,

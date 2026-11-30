@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../main.dart';
 import '../services/auth_service.dart';
+import '../services/lectura_voz_service.dart';
+import '../services/seguimiento_ocular_service.dart';
 import 'cambiar_contrasena_view.dart';
 import 'informacion_cuenta_view.dart';
 import 'intereses_view.dart';
@@ -24,6 +26,13 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
   void initState() {
     super.initState();
     _verificarSesion();
+    SeguimientoOcularService.instance.estado.addListener(
+      _actualizarSeguimiento,
+    );
+  }
+
+  void _actualizarSeguimiento() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _verificarSesion() async {
@@ -59,6 +68,41 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
       if (!mounted) return;
       _mostrarMensaje('No fue posible guardar la preferencia del tema.');
     }
+  }
+
+  Future<void> _alternarSeguimientoOcular() async {
+    if (SeguimientoOcularService.instance.activo) {
+      await SeguimientoOcularService.instance.detener();
+      if (mounted) setState(() {});
+      return;
+    }
+
+    final bool? aceptado = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Consentimiento de seguimiento ocular'),
+        content: const Text(
+          'La cámara se procesa únicamente en el dispositivo para detectar '
+          'rostro y parpadeos. No se guardan ni transmiten imágenes ni datos '
+          'faciales, y puedes detenerlo en cualquier momento.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Aceptar y activar'),
+          ),
+        ],
+      ),
+    );
+
+    if (aceptado != true) return;
+    await SeguimientoOcularService.instance.activar();
+    if (mounted) setState(() {});
   }
 
   Future<bool> _pedirSesion() async {
@@ -216,6 +260,10 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
   Widget _construirApariencia() {
     final ColorScheme colores = Theme.of(context).colorScheme;
     final ThemeMode temaActual = _obtenerTemaActual();
+    final VitaSacraAppState? aplicacion = VitaSacraApp.of(context);
+    final bool daltonico = aplicacion?.temaDaltonico ?? false;
+    final bool altoContraste = aplicacion?.altoContraste ?? false;
+    final double tamanoTexto = aplicacion?.factorTexto ?? 1.0;
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -262,6 +310,65 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
             ],
           ),
           const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Tema para daltonismo'),
+            subtitle: const Text(
+              'Paleta distinta con bordes y señales no basadas solo en colores.',
+            ),
+            value: daltonico,
+            onChanged: (valor) => aplicacion?.cambiarTemaDaltonico(valor),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Alto contraste'),
+            subtitle: const Text(
+              'Aumenta la diferencia visual entre texto, fondo y bordes.',
+            ),
+            value: altoContraste,
+            onChanged: (valor) => aplicacion?.cambiarAltoContraste(valor),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Tamaño de letra',
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: colores.onSurface,
+            ),
+          ),
+          SegmentedButton<double>(
+            segments: const [
+              ButtonSegment(value: 1.0, label: Text('Normal')),
+              ButtonSegment(value: 1.18, label: Text('Grande')),
+              ButtonSegment(value: 1.35, label: Text('Muy grande')),
+            ],
+            selected: {tamanoTexto},
+            onSelectionChanged: (seleccion) {
+              aplicacion?.cambiarTamanoTexto(seleccion.first);
+            },
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Lectura en voz alta'),
+            subtitle: const Text(
+              'Lee el artículo abierto. TalkBack o VoiceOver siguen siendo los lectores principales.',
+            ),
+            value: aplicacion?.lecturaVoz ?? false,
+            onChanged: (valor) async {
+              await aplicacion?.cambiarLecturaVoz(valor);
+              if (!valor) {
+                await LecturaVozService.instance.detener();
+              }
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Seguimiento ocular local'),
+            subtitle: Text(SeguimientoOcularService.instance.estado.value),
+            value: SeguimientoOcularService.instance.activo,
+            onChanged: (_) => _alternarSeguimientoOcular(),
+          ),
           Text(
             'La apariencia seleccionada se aplica a toda la aplicación '
             'y se conserva al reiniciarla.',
@@ -355,6 +462,9 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
   @override
   void dispose() {
     _authService.cerrarServicio();
+    SeguimientoOcularService.instance.estado.removeListener(
+      _actualizarSeguimiento,
+    );
     super.dispose();
   }
 

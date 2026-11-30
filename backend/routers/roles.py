@@ -235,6 +235,15 @@ def asignar_rol(
         }
     )
 
+    db.execute(
+        text("""
+            update usuario
+            set version_sesion = version_sesion + 1
+            where id_usr = :usr_id
+        """),
+        {"usr_id": usuario_id}
+    )
+
 
 def revocar_rol(
     db: Session,
@@ -294,6 +303,15 @@ def revocar_rol(
             "rol_id": rol_id,
             "administrador_id": administrador_id
         }
+    )
+
+    db.execute(
+        text("""
+            update usuario
+            set version_sesion = version_sesion + 1
+            where id_usr = :usr_id
+        """),
+        {"usr_id": usuario_id}
     )
 
 

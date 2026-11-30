@@ -1,6 +1,10 @@
+from pathlib import Path
+import re
+import struct
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -275,6 +279,7 @@ def verificar_recurso_para_version(
 # Consulta los modelos GLB aprobados asociados a publicaciones publicas.
 @router.get("/modelos-3d/publicos")
 def consultar_modelos_3d_publicos(
+    request: Request,
     blog_id: int | None = None,
     db: Session = Depends(get_db)
 ):
@@ -290,25 +295,44 @@ def consultar_modelos_3d_publicos(
                 select distinct
                     r.id_recurso,
                     r.tipo,
-                    r.url,
                     r.mime,
                     r.titulo,
                     r.licencia,
                     r.procedencia,
+                    m.organo,
+                    m.descripcion as descripcion_modelo,
+                    m.miniatura_url,
+                    m.fuente_nombre,
+                    m.fuente_url,
+                    m.autor_atribucion,
+                    m.licencia_url,
                     bp.id_blog,
                     bp.titulo as titulo_publicacion,
                     c.nombre as categoria,
-                    bp.fecha_publicacion
+                    bp.fecha_publicacion,
+                    r.url as ruta_archivo
                 from blog_publico bp
                 inner join bloques_version b
                     on b.version_id = bp.id_version
                 inner join recursos r
                     on r.id_recurso = b.recurso_id
+                inner join modelos_anatomicos m
+                    on m.id_recurso = r.id_recurso
                 inner join categorias c
                     on c.id_categoria = bp.categoria_id
                 where b.tipo = 'modelo_3d'
                 and r.tipo = 'modelo_3d'
                 and r.estatus = 'aprobado'
+                and r.url regexp
+                    '^Recursos/uploads/modelos_anatomicos/[a-fA-F0-9]{40}[.]glb$'
+                and m.organo <> ''
+                and m.descripcion <> ''
+                and m.miniatura_url <> ''
+                and m.fuente_nombre <> ''
+                and m.fuente_url like 'https://%'
+                and m.autor_atribucion <> ''
+                and m.licencia_url like 'https://%'
+                and r.licencia <> ''
                 and (
                     :blog_id is null
                     or bp.id_blog = :blog_id
@@ -321,7 +345,20 @@ def consultar_modelos_3d_publicos(
             {"blog_id": blog_id}
         ).mappings().all()
 
-        return [dict(fila) for fila in resultado]
+        modelos = []
+
+        for fila in resultado:
+            modelo = dict(fila)
+            modelo.pop("ruta_archivo", None)
+            modelo["url"] = str(
+                request.url_for(
+                    "servir_modelo_3d_publico",
+                    recurso_id=modelo["id_recurso"]
+                )
+            )
+            modelos.append(modelo)
+
+        return modelos
 
     except SQLAlchemyError as error:
         raise HTTPException(
@@ -330,11 +367,150 @@ def consultar_modelos_3d_publicos(
         ) from error
 
 
+@router.get(
+    "/modelos-3d/publicos/{recurso_id}.glb",
+    name="servir_modelo_3d_publico"
+)
+def servir_modelo_3d_publico(
+    recurso_id: int,
+    db: Session = Depends(get_db)
+):
+    if recurso_id <= 0:
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        )
+
+    try:
+        modelo = db.execute(
+            text("""
+                select r.url
+                from recursos r
+                inner join modelos_anatomicos m
+                    on m.id_recurso = r.id_recurso
+                inner join bloques_version b
+                    on b.recurso_id = r.id_recurso
+                   and b.tipo = 'modelo_3d'
+                inner join blog_publico bp
+                    on bp.id_version = b.version_id
+                where r.id_recurso = :recurso_id
+                  and r.tipo = 'modelo_3d'
+                  and r.estatus = 'aprobado'
+                  and m.organo <> ''
+                  and m.descripcion <> ''
+                  and m.miniatura_url <> ''
+                  and m.fuente_nombre <> ''
+                  and m.fuente_url like 'https://%'
+                  and m.autor_atribucion <> ''
+                  and m.licencia_url like 'https://%'
+                  and r.licencia <> ''
+                limit 1
+            """),
+            {"recurso_id": recurso_id}
+        ).mappings().first()
+    except SQLAlchemyError as error:
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo validar la disponibilidad del modelo"
+        ) from error
+
+    if modelo is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        )
+
+    ruta_relativa = modelo["url"]
+
+    if (
+        not isinstance(ruta_relativa, str)
+        or re.fullmatch(
+            r"Recursos/uploads/modelos_anatomicos/[a-fA-F0-9]{40}\.glb",
+            ruta_relativa
+        ) is None
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        )
+
+    raiz_proyecto = Path(__file__).resolve().parents[2]
+    directorio_modelos = (
+        raiz_proyecto
+        / "vita_sacra_web"
+        / "Recursos"
+        / "uploads"
+        / "modelos_anatomicos"
+    )
+    archivo_sin_resolver = raiz_proyecto / "vita_sacra_web" / ruta_relativa
+
+    try:
+        if directorio_modelos.is_symlink() or archivo_sin_resolver.is_symlink():
+            raise OSError("Symlink not permitted")
+        directorio_real = directorio_modelos.resolve(strict=True)
+        archivo = archivo_sin_resolver.resolve(strict=True)
+        estadisticas = archivo.stat()
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        ) from error
+
+    if (
+        archivo.parent != directorio_real
+        or not archivo.is_file()
+        or archivo.is_symlink()
+        or estadisticas.st_size < 20
+        or estadisticas.st_size > 50 * 1024 * 1024
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        )
+
+    try:
+        with archivo.open("rb") as modelo_glb:
+            cabecera = modelo_glb.read(12)
+    except OSError as error:
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        ) from error
+
+    if (
+        len(cabecera) != 12
+        or cabecera[:4] != b"glTF"
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        )
+
+    version, longitud = struct.unpack("<II", cabecera[4:12])
+
+    if version != 2 or longitud != estadisticas.st_size:
+        raise HTTPException(
+            status_code=404,
+            detail="Modelo no disponible"
+        )
+
+    return FileResponse(
+        path=archivo,
+        media_type="model/gltf-binary",
+        headers={
+            "Content-Disposition": 'inline; filename="modelo-anatomico.glb"',
+            "Cache-Control": "no-store, max-age=0",
+            "X-Content-Type-Options": "nosniff"
+        }
+    )
+
+
 # Consulta publica de recursos aprobados.
 
 @router.get("/publicos/{recurso_id}")
 def consultar_recurso_publico(
     recurso_id: int,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     try:
@@ -348,9 +524,30 @@ def consultar_recurso_publico(
                     titulo,
                     licencia,
                     procedencia
-                from recursos
-                where id_recurso = :recurso_id
-                and estatus = 'aprobado'
+                from recursos r
+                where r.id_recurso = :recurso_id
+                and r.estatus = 'aprobado'
+                and (
+                    r.tipo <> 'modelo_3d'
+                    or exists (
+                        select 1
+                        from bloques_version b
+                        inner join blog_publico bp
+                            on bp.id_version = b.version_id
+                        inner join modelos_anatomicos m
+                            on m.id_recurso = r.id_recurso
+                        where b.recurso_id = r.id_recurso
+                          and b.tipo = 'modelo_3d'
+                          and m.organo <> ''
+                          and m.descripcion <> ''
+                          and m.miniatura_url <> ''
+                          and m.fuente_nombre <> ''
+                          and m.fuente_url like 'https://%'
+                          and m.autor_atribucion <> ''
+                          and m.licencia_url like 'https://%'
+                          and r.licencia <> ''
+                    )
+                )
             """),
             {"recurso_id": recurso_id}
         ).mappings().first()
@@ -361,7 +558,17 @@ def consultar_recurso_publico(
                 detail="Recurso no disponible"
             )
 
-        return dict(resultado)
+        recurso = dict(resultado)
+
+        if recurso["tipo"] == "modelo_3d":
+            recurso["url"] = str(
+                request.url_for(
+                    "servir_modelo_3d_publico",
+                    recurso_id=recurso["id_recurso"]
+                )
+            )
+
+        return recurso
 
     except SQLAlchemyError:
         raise HTTPException(
@@ -689,6 +896,7 @@ def consultar_bloques(
 @router.get("/publicaciones/{blog_id}/bloques")
 def consultar_bloques_publicos(
     blog_id: int,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     try:
@@ -718,7 +926,25 @@ def consultar_bloques_publicos(
             {"blog_id": blog_id}
         ).mappings().all()
 
-        return [dict(fila) for fila in resultado]
+        bloques = []
+
+        for fila in resultado:
+            bloque = dict(fila)
+
+            if (
+                bloque["tipo"] == "modelo_3d"
+                and bloque["recurso_id"] is not None
+            ):
+                bloque["recurso_url"] = str(
+                    request.url_for(
+                        "servir_modelo_3d_publico",
+                        recurso_id=bloque["recurso_id"]
+                    )
+                )
+
+            bloques.append(bloque)
+
+        return bloques
 
     except SQLAlchemyError:
         raise HTTPException(

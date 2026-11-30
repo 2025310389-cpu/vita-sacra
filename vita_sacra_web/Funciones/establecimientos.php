@@ -106,12 +106,18 @@ $tipoFiltro = is_string($tipoRecibido)
     ? trim($tipoRecibido)
     : '';
 
-$tiposDisponibles = $mysqli->query(
+$resultadoTipos = $mysqli->query(
     "SELECT DISTINCT tipo
      FROM establecimientos
      WHERE estatus = 'aprobado'
      ORDER BY tipo"
-)->fetch_all(MYSQLI_COLUMN);
+);
+
+$tiposDisponibles = array_column(
+    $resultadoTipos->fetch_all(MYSQLI_NUM),
+    0
+);
+$resultadoTipos->free();
 
 if (!in_array($tipoFiltro, $tiposDisponibles, true)) {
     $tipoFiltro = '';

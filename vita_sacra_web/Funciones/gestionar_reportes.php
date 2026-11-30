@@ -14,6 +14,16 @@ function escaparGestionReportes($valor): string
     );
 }
 
+function redirigirGestionReportes(): void
+{
+    header(
+        'Location: ' . RUTA_WEB . '/Funciones/gestionar_reportes.php',
+        true,
+        303
+    );
+    exit;
+}
+
 $administradorId = (int)$_SESSION['id_usr'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -23,12 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'mensaje' => 'La solicitud venció. Actualiza la página e inténtalo nuevamente.'
         ];
 
-        header(
-            'Location: ' . RUTA_WEB . '/Funciones/gestionar_reportes.php',
-            true,
-            303
-        );
-        exit;
+        redirigirGestionReportes();
     }
 
     $accionRecibida = $_POST['accion'] ?? '';
@@ -43,23 +48,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         )
         : false;
 
-    $estados = [
-        'resolver' => 'resuelto',
-        'descartar' => 'descartado'
+    $accionesPermitidas = [
+        'resolver',
+        'descartar',
+        'ocultar_comentario'
     ];
 
-    if (!isset($estados[$accion]) || $idReporte === false) {
+    if (
+        !in_array($accion, $accionesPermitidas, true)
+        || $idReporte === false
+    ) {
         $_SESSION['flash_gestion_reportes'] = [
             'tipo' => 'error',
             'mensaje' => 'La acción solicitada no es válida.'
         ];
 
-        header(
-            'Location: ' . RUTA_WEB . '/Funciones/gestionar_reportes.php',
-            true,
-            303
-        );
-        exit;
+        redirigirGestionReportes();
     }
 
     $resolucionRecibida = $_POST['resolucion'] ?? '';
@@ -73,55 +77,162 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'mensaje' => 'La resolución no puede superar los 2000 caracteres.'
         ];
 
-        header(
-            'Location: ' . RUTA_WEB . '/Funciones/gestionar_reportes.php',
-            true,
-            303
-        );
-        exit;
+        redirigirGestionReportes();
     }
 
-    $nuevoEstado = $estados[$accion];
+    $mysqli->begin_transaction();
 
-    $actualizarReporte = $mysqli->prepare(
-        "UPDATE reportes
-         SET estatus = ?,
-             administrador_id = ?,
-             resolucion = ?
-         WHERE id_reporte = ?
-           AND estatus = 'pendiente'"
-    );
+    try {
+        $consultaReporte = $mysqli->prepare(
+            "SELECT com_id, estatus
+             FROM reportes
+             WHERE id_reporte = ?
+             FOR UPDATE"
+        );
+        $consultaReporte->bind_param('i', $idReporte);
+        $consultaReporte->execute();
+        $reporte = $consultaReporte
+            ->get_result()
+            ->fetch_assoc();
+        $consultaReporte->close();
 
-    $actualizarReporte->bind_param(
-        'sisi',
-        $nuevoEstado,
-        $administradorId,
-        $resolucion,
-        $idReporte
-    );
+        if (
+            !$reporte
+            || $reporte['estatus'] !== 'pendiente'
+        ) {
+            throw new DomainException(
+                'El reporte ya no está pendiente o no se encontró.'
+            );
+        }
 
-    $actualizarReporte->execute();
-    $actualizado = $actualizarReporte->affected_rows === 1;
-    $actualizarReporte->close();
+        $nuevoEstado = $accion === 'descartar'
+            ? 'descartado'
+            : 'resuelto';
 
-    $_SESSION['flash_gestion_reportes'] = $actualizado
-        ? [
+        $mensajeExito = $accion === 'descartar'
+            ? 'El reporte fue descartado.'
+            : 'El reporte fue marcado como resuelto.';
+
+        if ($accion === 'ocultar_comentario') {
+            if ($reporte['com_id'] === null) {
+                throw new DomainException(
+                    'Este reporte no corresponde a un comentario.'
+                );
+            }
+
+            $idComentario = (int)$reporte['com_id'];
+
+            $consultaComentario = $mysqli->prepare(
+                "SELECT estatus
+                 FROM comentarios
+                 WHERE id_com = ?
+                 FOR UPDATE"
+            );
+            $consultaComentario->bind_param('i', $idComentario);
+            $consultaComentario->execute();
+            $comentario = $consultaComentario
+                ->get_result()
+                ->fetch_assoc();
+            $consultaComentario->close();
+
+            if (!$comentario) {
+                throw new DomainException(
+                    'El comentario reportado ya no existe.'
+                );
+            }
+
+            $estadoComentario = (int)$comentario['estatus'];
+
+            if (in_array($estadoComentario, [1, 2], true)) {
+                $ocultarComentario = $mysqli->prepare(
+                    "UPDATE comentarios
+                     SET estatus = 3
+                     WHERE id_com = ?
+                       AND estatus IN (1, 2)"
+                );
+                $ocultarComentario->bind_param('i', $idComentario);
+                $ocultarComentario->execute();
+                $comentarioOculto = $ocultarComentario->affected_rows === 1;
+                $ocultarComentario->close();
+
+                if (!$comentarioOculto) {
+                    throw new DomainException(
+                        'No se pudo ocultar el comentario. Actualiza la página e inténtalo nuevamente.'
+                    );
+                }
+
+                $mensajeExito =
+                    'El comentario fue ocultado y el reporte quedó resuelto.';
+            } elseif ($estadoComentario === 3) {
+                $mensajeExito =
+                    'El comentario ya estaba oculto y el reporte quedó resuelto.';
+            } elseif ($estadoComentario === 0) {
+                $mensajeExito =
+                    'El comentario ya no está publicado y el reporte quedó resuelto.';
+            } else {
+                throw new DomainException(
+                    'El comentario tiene un estado no válido y no se pudo resolver el reporte.'
+                );
+            }
+
+            if ($resolucion === '') {
+                $resolucion = 'Comentario ocultado tras revisar el reporte.';
+            }
+        }
+
+        $actualizarReporte = $mysqli->prepare(
+            "UPDATE reportes
+             SET estatus = ?,
+                 administrador_id = ?,
+                 resolucion = ?
+             WHERE id_reporte = ?
+               AND estatus = 'pendiente'"
+        );
+        $actualizarReporte->bind_param(
+            'sisi',
+            $nuevoEstado,
+            $administradorId,
+            $resolucion,
+            $idReporte
+        );
+        $actualizarReporte->execute();
+        $reporteActualizado = $actualizarReporte->affected_rows === 1;
+        $actualizarReporte->close();
+
+        if (!$reporteActualizado) {
+            throw new DomainException(
+                'El reporte ya no está pendiente o no se encontró.'
+            );
+        }
+
+        $mysqli->commit();
+
+        $_SESSION['flash_gestion_reportes'] = [
             'tipo' => 'exito',
-            'mensaje' => $accion === 'resolver'
-                ? 'El reporte fue marcado como resuelto.'
-                : 'El reporte fue descartado.'
-        ]
-        : [
-            'tipo' => 'error',
-            'mensaje' => 'El reporte ya no está pendiente o no se encontró.'
+            'mensaje' => $mensajeExito
         ];
+    } catch (DomainException $error) {
+        $mysqli->rollback();
 
-    header(
-        'Location: ' . RUTA_WEB . '/Funciones/gestionar_reportes.php',
-        true,
-        303
-    );
-    exit;
+        $_SESSION['flash_gestion_reportes'] = [
+            'tipo' => 'error',
+            'mensaje' => $error->getMessage()
+        ];
+    } catch (Throwable $error) {
+        $mysqli->rollback();
+
+        error_log(
+            'Vita Sacra: error al gestionar reporte, código '
+            . $error->getCode()
+        );
+
+        $_SESSION['flash_gestion_reportes'] = [
+            'tipo' => 'error',
+            'mensaje' => 'No fue posible gestionar el reporte. Intenta nuevamente.'
+        ];
+    }
+
+    redirigirGestionReportes();
 }
 
 $flash = $_SESSION['flash_gestion_reportes'] ?? null;
@@ -237,6 +348,8 @@ require_once __DIR__ . '/componentes/cabecera.php';
                                 $reporte['titulo_publicacion']
                                     ?? 'Publicación no disponible'
                             );
+
+                        $idReporteVista = (int)$reporte['id_reporte'];
                         ?>
                         <article class="tarjeta-actividad">
                             <p>
@@ -337,29 +450,40 @@ require_once __DIR__ . '/componentes/cabecera.php';
                                     <input
                                         type="hidden"
                                         name="id_reporte"
-                                        value="<?php echo (int)$reporte['id_reporte']; ?>"
-                                    >
-                                    <input
-                                        type="hidden"
-                                        name="accion"
-                                        value="resolver"
+                                        value="<?php echo $idReporteVista; ?>"
                                     >
 
-                                    <label
-                                        for="resolucion-<?php echo (int)$reporte['id_reporte']; ?>"
-                                    >
+                                    <label for="resolucion-<?php echo $idReporteVista; ?>">
                                         Nota de resolución (opcional)
                                     </label>
                                     <textarea
-                                        id="resolucion-<?php echo (int)$reporte['id_reporte']; ?>"
+                                        id="resolucion-<?php echo $idReporteVista; ?>"
                                         name="resolucion"
                                         rows="2"
                                         maxlength="2000"
                                     ></textarea>
+
                                     <p>
-                                        <button class="boton" type="submit">
+                                        <button
+                                            class="boton"
+                                            type="submit"
+                                            name="accion"
+                                            value="resolver"
+                                        >
                                             Marcar resuelto
                                         </button>
+
+                                        <?php if ($esReporteComentario): ?>
+                                            <button
+                                                class="boton boton-secundario"
+                                                type="submit"
+                                                name="accion"
+                                                value="ocultar_comentario"
+                                                onclick="return confirm('¿Ocultar este comentario y resolver el reporte?');"
+                                            >
+                                                Ocultar comentario y resolver
+                                            </button>
+                                        <?php endif; ?>
                                     </p>
                                 </form>
 
@@ -372,7 +496,7 @@ require_once __DIR__ . '/componentes/cabecera.php';
                                     <input
                                         type="hidden"
                                         name="id_reporte"
-                                        value="<?php echo (int)$reporte['id_reporte']; ?>"
+                                        value="<?php echo $idReporteVista; ?>"
                                     >
                                     <input
                                         type="hidden"
@@ -400,7 +524,7 @@ require_once __DIR__ . '/componentes/cabecera.php';
         <p>Vita Sacra · Moderación responsable de la comunidad.</p>
     </footer>
     <script
-        src="<?php echo htmlspecialchars(RUTA_WEB, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?>/Recursos/Scripts/tema.js"
+        src="<?php echo escaparGestionReportes(RUTA_WEB); ?>/Recursos/Scripts/tema.js"
         defer
     ></script>
 </body>

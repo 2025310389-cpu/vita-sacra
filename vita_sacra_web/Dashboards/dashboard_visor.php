@@ -46,10 +46,61 @@ if (!isset($usuario)) {
 } elseif (in_array('autor', $rolesActuales, true)) {
     $rolCabecera = 'autor';
     $nombreCabecera = $usuario['nom_usr'];
+} elseif (in_array('anunciante', $rolesActuales, true)) {
+    $rolCabecera = 'anunciante';
+    $nombreCabecera = $usuario['nom_usr'];
 } else {
     $rolCabecera = 'visor';
     $nombreCabecera = $usuario['nom_usr'];
 }
+
+$mysqli->query(
+    "UPDATE promociones
+     SET estatus = 'finalizada'
+     WHERE estatus = 'activa'
+       AND fecha_fin IS NOT NULL
+       AND fecha_fin <= CURRENT_TIMESTAMP"
+);
+
+$consultaPublicidad = $mysqli->prepare(
+    "SELECT
+        p.id_promocion,
+        p.recurso_id,
+        p.titulo,
+        p.url_destino,
+        p.fecha_fin,
+        e.nombre AS establecimiento,
+        r.url AS imagen_anuncio,
+        r.mime AS mime_anuncio
+     FROM promociones p
+     INNER JOIN establecimientos e
+        ON e.id_establecimiento = p.establecimiento_id
+     LEFT JOIN recursos r
+        ON r.id_recurso = p.recurso_id
+     WHERE p.estatus = 'activa'
+       AND p.fecha_inicio IS NOT NULL
+       AND p.fecha_inicio <= CURRENT_TIMESTAMP
+       AND p.fecha_fin IS NOT NULL
+       AND p.fecha_fin > CURRENT_TIMESTAMP
+       AND e.estatus = 'aprobado'
+       AND (
+            p.recurso_id IS NULL
+            OR (
+                r.usr_id = p.anunciante_id
+                AND r.tipo = 'imagen'
+                AND r.estatus = 'aprobado'
+                AND r.mime IN ('image/jpeg', 'image/png', 'image/webp')
+            )
+       )
+     ORDER BY p.fecha_inicio DESC, p.id_promocion DESC
+     LIMIT 3"
+);
+
+$consultaPublicidad->execute();
+$publicidadActiva = $consultaPublicidad
+    ->get_result()
+    ->fetch_all(MYSQLI_ASSOC);
+$consultaPublicidad->close();
 
 $consultaCategorias = $mysqli->prepare(
     "SELECT id_categoria, nombre
@@ -258,6 +309,55 @@ function rutaImagenCatalogo($imagen): string
         . implode('/', array_map('rawurlencode', $partes));
 }
 
+function rutaImagenPublicidadCatalogo($ruta): string
+{
+    if (
+        !is_string($ruta)
+        || !preg_match(
+            '/\ARecursos\/uploads\/promociones\/[a-f0-9]{32}\.(jpg|png|webp)\z/i',
+            $ruta
+        )
+    ) {
+        return '';
+    }
+
+    if (!is_file(__DIR__ . '/../' . $ruta)) {
+        return '';
+    }
+
+    return rtrim(RUTA_WEB, '/')
+        . '/'
+        . implode('/', array_map('rawurlencode', explode('/', $ruta)));
+}
+
+function urlPublicidadCatalogo($url): string
+{
+    if (
+        !is_string($url)
+        || trim($url) === ''
+        || strlen($url) > 1000
+        || preg_match('/[\x00-\x20\x7f]/', $url)
+        || !filter_var($url, FILTER_VALIDATE_URL)
+    ) {
+        return '';
+    }
+
+    $partes = parse_url($url);
+
+    if (
+        !is_array($partes)
+        || !isset($partes['scheme'], $partes['host'])
+        || strtolower($partes['scheme']) !== 'https'
+        || $partes['host'] === ''
+        || isset($partes['user'])
+        || isset($partes['pass'])
+    ) {
+        return '';
+    }
+
+    return $url;
+}
+
 function fechaCatalogo($fecha): string
 {
     if (!is_string($fecha) || $fecha === '') {
@@ -304,6 +404,36 @@ $parametrosFiltro = [
         rel="stylesheet"
         href="<?php echo escaparCatalogo(RUTA_WEB); ?>/Recursos/Estilos/styles.css"
     >
+    <style>
+        .publicidad-catalogo {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 1rem;
+        }
+
+        .tarjeta-publicidad {
+            border: 2px solid var(--azul);
+        }
+
+        .tarjeta-publicidad .etiqueta-publicidad {
+            display: inline-block;
+            margin-bottom: 0.5rem;
+            padding: 0.25rem 0.55rem;
+            border-radius: var(--radio-pequeno);
+            background: var(--azul);
+            color: #fff;
+            font-weight: 700;
+        }
+
+        .imagen-publicidad {
+            display: block;
+            width: 100%;
+            max-height: 240px;
+            margin: 0.5rem 0 1rem;
+            object-fit: contain;
+            background: #f3f4f6;
+        }
+    </style>
 </head>
 <body>
     <?php
@@ -339,6 +469,92 @@ $parametrosFiltro = [
                 </p>
             <?php endif; ?>
         </section>
+
+        <?php if ($publicidadActiva !== []): ?>
+            <section class="seccion-visor" aria-labelledby="titulo-publicidad">
+                <h2 id="titulo-publicidad">Publicidad</h2>
+                <p class="texto-secundario">
+                    Contenido patrocinado, independiente de las publicaciones
+                    editoriales de Vita Sacra.
+                </p>
+
+                <div class="publicidad-catalogo">
+                    <?php foreach ($publicidadActiva as $anuncio): ?>
+                        <?php
+                        $destinoAnuncio = urlPublicidadCatalogo(
+                            $anuncio['url_destino'] ?? ''
+                        );
+
+                        $mimeImagenAnuncio = $anuncio['mime_anuncio'] ?? '';
+                        $imagenAnuncio = in_array(
+                            $mimeImagenAnuncio,
+                            ['image/jpeg', 'image/png', 'image/webp'],
+                            true
+                        )
+                            ? rutaImagenPublicidadCatalogo(
+                                $anuncio['imagen_anuncio'] ?? ''
+                            )
+                            : '';
+
+                        if (
+                            $anuncio['recurso_id'] !== null
+                            && $imagenAnuncio === ''
+                        ) {
+                            continue;
+                        }
+                        ?>
+
+                        <?php if ($destinoAnuncio !== ''): ?>
+                            <article class="tarjeta tarjeta-publicidad">
+                                <span class="etiqueta-publicidad">
+                                    Publicidad
+                                </span>
+
+                                <h3>
+                                    <?php
+                                    echo escaparCatalogo($anuncio['titulo']);
+                                    ?>
+                                </h3>
+
+                                <?php if ($imagenAnuncio !== ''): ?>
+                                    <img
+                                        class="imagen-publicidad"
+                                        src="<?php echo escaparCatalogo($imagenAnuncio); ?>"
+                                        alt="<?php echo escaparCatalogo($anuncio['titulo']); ?>"
+                                        loading="lazy"
+                                    >
+                                <?php endif; ?>
+
+                                <?php if (!empty($anuncio['establecimiento'])): ?>
+                                    <p>
+                                        Patrocinado por:
+                                        <?php
+                                        echo escaparCatalogo(
+                                            $anuncio['establecimiento']
+                                        );
+                                        ?>
+                                    </p>
+                                <?php endif; ?>
+
+                                <a
+                                    class="boton boton-secundario"
+                                    href="<?php echo escaparCatalogo($destinoAnuncio); ?>"
+                                    target="_blank"
+                                    rel="noopener noreferrer nofollow sponsored"
+                                >
+                                    Visitar sitio patrocinado
+                                </a>
+
+                                <p class="texto-secundario">
+                                    Vita Sacra no procesa la compra ni verifica
+                                    los servicios ofrecidos en el sitio externo.
+                                </p>
+                            </article>
+                        <?php endif; ?>
+                    <?php endforeach; ?>
+                </div>
+            </section>
+        <?php endif; ?>
 
         <section class="seccion-visor" id="categorias">
             <h2>Explora por tema</h2>

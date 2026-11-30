@@ -8,11 +8,14 @@ from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 
 from database import get_db
 from security.auth import obtener_usuario_actual, verificar_roles
+from routers.moderacion_texto import router as router_evaluacion_texto
 
 router = APIRouter(
     prefix="/moderacion",
     tags=["Moderacion"]
 )
+
+router.include_router(router_evaluacion_texto)
 
 
 # Modelo para registrar un reporte.

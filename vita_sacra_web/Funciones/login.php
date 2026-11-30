@@ -31,6 +31,11 @@ function escaparLogin($valor): string
 $mensaje = '';
 $tipoMensaje = '';
 
+$webauthnHabilitado =
+    !empty($_ENV['WEBAUTHN_RP_ID'])
+    && !empty($_ENV['WEBAUTHN_ORIGIN'])
+    && !empty($_ENV['WEBAUTHN_RP_NAME']);
+
 $accionRecibida = campoGetLogin('accion');
 $accion = in_array(
     $accionRecibida,
@@ -625,6 +630,247 @@ if (campoGetLogin('registro') === '1') {
                     Ingresar
                 </button>
             </form>
+
+            <?php if ($webauthnHabilitado): ?>
+                <p>También puedes acceder sin contraseña:</p>
+
+                <button
+                    id="botonLoginPasskey"
+                    class="boton"
+                    type="button"
+                    hidden
+                >
+                    Iniciar sesión con passkey
+                </button>
+
+                <p
+                    id="estadoLoginPasskey"
+                    role="status"
+                    aria-live="polite"
+                ></p>
+
+                <script>
+                    (() => {
+                        const boton = document.getElementById(
+                            'botonLoginPasskey'
+                        );
+                        const estado = document.getElementById(
+                            'estadoLoginPasskey'
+                        );
+
+                        const endpoint = <?php
+                            echo json_encode(
+                                RUTA_WEB . '/Funciones/passkeys_login.php',
+                                JSON_HEX_TAG
+                                    | JSON_HEX_AMP
+                                    | JSON_HEX_APOS
+                                    | JSON_HEX_QUOT
+                                    | JSON_THROW_ON_ERROR
+                            );
+                        ?>;
+
+                        const destinoInicio = <?php
+                            echo json_encode(
+                                RUTA_WEB . '/Funciones/inicio.php',
+                                JSON_HEX_TAG
+                                    | JSON_HEX_AMP
+                                    | JSON_HEX_APOS
+                                    | JSON_HEX_QUOT
+                                    | JSON_THROW_ON_ERROR
+                            );
+                        ?>;
+
+                        const csrf = <?php
+                            echo json_encode(
+                                generarCSRF(),
+                                JSON_HEX_TAG
+                                    | JSON_HEX_AMP
+                                    | JSON_HEX_APOS
+                                    | JSON_HEX_QUOT
+                                    | JSON_THROW_ON_ERROR
+                            );
+                        ?>;
+
+                        function bytesABase64Url(buffer) {
+                            const bytes = new Uint8Array(buffer);
+                            let binario = '';
+
+                            for (const byte of bytes) {
+                                binario += String.fromCharCode(byte);
+                            }
+
+                            return btoa(binario)
+                                .replace(/\+/g, '-')
+                                .replace(/\//g, '_')
+                                .replace(/=+$/g, '');
+                        }
+
+                        function base64UrlABytes(valor) {
+                            const base64 = valor
+                                .replace(/-/g, '+')
+                                .replace(/_/g, '/');
+
+                            const relleno = '='.repeat(
+                                (4 - (base64.length % 4)) % 4
+                            );
+
+                            const binario = atob(base64 + relleno);
+                            const bytes = new Uint8Array(binario.length);
+
+                            for (
+                                let indice = 0;
+                                indice < binario.length;
+                                indice++
+                            ) {
+                                bytes[indice] = binario.charCodeAt(indice);
+                            }
+
+                            return bytes;
+                        }
+
+                        async function enviarAccion(accion, adicionales = {}) {
+                            const respuesta = await fetch(endpoint, {
+                                method: 'POST',
+                                credentials: 'same-origin',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    'Accept': 'application/json',
+                                    'X-CSRF-Token': csrf
+                                },
+                                body: JSON.stringify({
+                                    accion,
+                                    csrf_token: csrf,
+                                    ...adicionales
+                                })
+                            });
+
+                            let datos;
+
+                            try {
+                                datos = await respuesta.json();
+                            } catch (error) {
+                                throw new Error(
+                                    'El servidor devolvió una respuesta no válida.'
+                                );
+                            }
+
+                            if (!respuesta.ok) {
+                                throw new Error(
+                                    datos.mensaje
+                                    || 'No se pudo iniciar sesión.'
+                                );
+                            }
+
+                            return datos;
+                        }
+
+                        const compatible =
+                            window.isSecureContext
+                            && 'PublicKeyCredential' in window
+                            && navigator.credentials
+                            && typeof navigator.credentials.get === 'function';
+
+                        if (!compatible) {
+                            boton.hidden = true;
+                            return;
+                        }
+
+                        boton.hidden = false;
+
+                        boton.addEventListener('click', async () => {
+                            boton.disabled = true;
+                            estado.textContent =
+                                'Esperando la verificación de tu dispositivo…';
+
+                            try {
+                                const resultadoOpciones = await enviarAccion(
+                                    'opciones_login'
+                                );
+
+                                const opciones =
+                                    resultadoOpciones.publicKey;
+
+                                opciones.challenge = base64UrlABytes(
+                                    opciones.challenge
+                                );
+
+                                if (Array.isArray(opciones.allowCredentials)) {
+                                    opciones.allowCredentials =
+                                        opciones.allowCredentials.map(
+                                            (elemento) => ({
+                                                ...elemento,
+                                                id: base64UrlABytes(elemento.id)
+                                            })
+                                        );
+                                }
+
+                                const credencial =
+                                    await navigator.credentials.get({
+                                        publicKey: opciones
+                                    });
+
+                                if (!credencial) {
+                                    throw new Error(
+                                        'El dispositivo no devolvió una passkey.'
+                                    );
+                                }
+
+                                const respuesta = credencial.response;
+                                const datosCredencial = {
+                                    id: credencial.id,
+                                    rawId: bytesABase64Url(credencial.rawId),
+                                    type: credencial.type,
+                                    response: {
+                                        clientDataJSON: bytesABase64Url(
+                                            respuesta.clientDataJSON
+                                        ),
+                                        authenticatorData: bytesABase64Url(
+                                            respuesta.authenticatorData
+                                        ),
+                                        signature: bytesABase64Url(
+                                            respuesta.signature
+                                        ),
+                                        userHandle: respuesta.userHandle
+                                            ? bytesABase64Url(
+                                                respuesta.userHandle
+                                            )
+                                            : null
+                                    },
+                                    clientExtensionResults:
+                                        credencial.getClientExtensionResults()
+                                };
+
+                                const resultado = await enviarAccion(
+                                    'verificar_login',
+                                    { credencial: datosCredencial }
+                                );
+
+                                estado.textContent =
+                                    resultado.mensaje
+                                    || 'Sesión iniciada correctamente.';
+
+                                window.location.assign(
+                                    resultado.redirect || destinoInicio
+                                );
+                            } catch (error) {
+                                if (error && error.name === 'NotAllowedError') {
+                                    estado.textContent =
+                                        'No se completó la verificación. '
+                                        + 'Puedes intentarlo de nuevo o usar '
+                                        + 'tu contraseña.';
+                                } else {
+                                    estado.textContent =
+                                        error instanceof Error
+                                            ? error.message
+                                            : 'No se pudo iniciar sesión con passkey.';
+                                }
+                            } finally {
+                                boton.disabled = false;
+                            }
+                        });
+                    })();
+                </script>
+            <?php endif; ?>
 
             <div class="enlaces">
                 <a href="<?php echo escaparLogin(RUTA_WEB); ?>/Funciones/login.php?accion=recuperar">

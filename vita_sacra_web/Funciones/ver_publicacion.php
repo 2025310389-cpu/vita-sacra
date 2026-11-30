@@ -70,7 +70,10 @@ function rutaDetallePublicacion($ruta): string
 
     if (filter_var($ruta, FILTER_VALIDATE_URL)) {
         $esquema = strtolower((string)parse_url($ruta, PHP_URL_SCHEME));
-        return in_array($esquema, ['http', 'https'], true) ? $ruta : '';
+
+        return in_array($esquema, ['http', 'https'], true)
+            ? $ruta
+            : '';
     }
 
     if (preg_match('/^[a-z][a-z0-9+.-]*:/i', $ruta)) {
@@ -101,6 +104,34 @@ function rutaDetallePublicacion($ruta): string
         . implode('/', array_map('rawurlencode', $partes));
 }
 
+function urlApoyoAutorDetalle($url): string
+{
+    if (
+        !is_string($url)
+        || trim($url) === ''
+        || strlen($url) > 500
+        || preg_match('/[\x00-\x20\x7f]/', $url)
+        || !filter_var($url, FILTER_VALIDATE_URL)
+    ) {
+        return '';
+    }
+
+    $partes = parse_url($url);
+
+    if (
+        !is_array($partes)
+        || !isset($partes['scheme'], $partes['host'])
+        || strtolower($partes['scheme']) !== 'https'
+        || $partes['host'] === ''
+        || isset($partes['user'])
+        || isset($partes['pass'])
+    ) {
+        return '';
+    }
+
+    return $url;
+}
+
 function fechaDetallePublicacion($fecha): string
 {
     if (!is_string($fecha) || $fecha === '') {
@@ -125,6 +156,7 @@ $idPublicacion = is_scalar($idRecibido)
 
 $publicacion = null;
 $bloques = [];
+$hayModelo3dPublicado = false;
 $fuentes = [];
 $recursos = [];
 $comentarios = [];
@@ -146,7 +178,8 @@ if ($idPublicacion !== false) {
             v.plantilla_id_snapshot,
             p.nombre AS plantilla,
             c.nombre AS categoria,
-            u.nom_usr AS autor
+            u.nom_usr AS autor,
+            u.enlace_apoyo AS enlace_apoyo
          FROM blog_publico bp
          INNER JOIN versiones_blog v
             ON v.id_version = bp.id_version
@@ -181,10 +214,20 @@ if ($publicacion) {
             r.tipo AS tipo_recurso,
             r.url AS recurso_url,
             r.titulo AS recurso_titulo,
-            r.estatus AS estatus_recurso
+            r.estatus AS estatus_recurso,
+            r.licencia AS recurso_licencia,
+            m.organo AS modelo_organo,
+            m.descripcion AS modelo_descripcion,
+            m.miniatura_url AS modelo_miniatura,
+            m.fuente_nombre AS modelo_fuente_nombre,
+            m.fuente_url AS modelo_fuente_url,
+            m.autor_atribucion AS modelo_autor_atribucion,
+            m.licencia_url AS modelo_licencia_url
          FROM bloques_version b
          LEFT JOIN recursos r
             ON r.id_recurso = b.recurso_id
+         LEFT JOIN modelos_anatomicos m
+            ON m.id_recurso = r.id_recurso
          WHERE b.version_id = ?
          ORDER BY b.orden ASC"
     );
@@ -194,6 +237,25 @@ if ($publicacion) {
         ->get_result()
         ->fetch_all(MYSQLI_ASSOC);
     $consultaBloques->close();
+
+    $hayModelo3dPublicado = false;
+    foreach ($bloques as $bloque) {
+        if (
+            ($bloque['tipo'] ?? '') === 'modelo_3d'
+            && ($bloque['tipo_recurso'] ?? '') === 'modelo_3d'
+            && ($bloque['estatus_recurso'] ?? '') === 'aprobado'
+            && !empty($bloque['modelo_organo'])
+            && !empty($bloque['modelo_descripcion'])
+            && !empty($bloque['modelo_miniatura'])
+            && !empty($bloque['modelo_fuente_nombre'])
+            && !empty($bloque['modelo_fuente_url'])
+            && !empty($bloque['modelo_autor_atribucion'])
+            && !empty($bloque['modelo_licencia_url'])
+        ) {
+            $hayModelo3dPublicado = true;
+            break;
+        }
+    }
 
     $consultaFuentes = $mysqli->prepare(
         "SELECT f.titulo, f.autor, f.url, f.anio
@@ -212,6 +274,7 @@ if ($publicacion) {
 
     $consultaRecursos = $mysqli->prepare(
         "SELECT
+            r.id_recurso,
             r.tipo,
             r.url,
             r.titulo,
@@ -231,6 +294,15 @@ if ($publicacion) {
         ->get_result()
         ->fetch_all(MYSQLI_ASSOC);
     $consultaRecursos->close();
+
+    foreach ($recursos as &$recursoRelacionado) {
+        if (($recursoRelacionado['tipo'] ?? '') === 'modelo_3d') {
+            $recursoRelacionado['url'] = RUTA_WEB
+                . '/Funciones/servir_modelo_3d.php?id='
+                . (int)$recursoRelacionado['id_recurso'];
+        }
+    }
+    unset($recursoRelacionado);
 
     $consultaComentarios = $mysqli->prepare(
         "SELECT
@@ -298,9 +370,14 @@ $flashValoracion = $_SESSION['flash_valoracion'] ?? null;
 unset($_SESSION['flash_comentario'], $_SESSION['flash_valoracion']);
 
 $plantilla = $publicacion['plantilla'] ?? 'clasica';
+
 if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
     $plantilla = 'clasica';
 }
+
+$urlApoyoAutor = $publicacion
+    ? urlApoyoAutorDetalle($publicacion['enlace_apoyo'] ?? '')
+    : '';
 
 ?>
 <!DOCTYPE html>
@@ -323,21 +400,69 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
         rel="stylesheet"
         href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Recursos/Estilos/styles.css"
     >
+    <?php if ($hayModelo3dPublicado): ?>
+        <script
+            type="module"
+            src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"
+        ></script>
+    <?php endif; ?>
     <style>
         .articulo-completo.plantilla-divulgativa .bloque-cita {
             border-left-color: var(--azul);
             background: var(--azul-claro);
             padding: 18px;
         }
+
         .articulo-completo.plantilla-visual .contenido-articulo {
             font-size: 1.08rem;
             line-height: 1.85;
         }
-        .bloque-pdf, .bloque-recurso {
+
+        .bloque-pdf,
+        .bloque-recurso {
             margin: 20px 0;
             padding: 16px;
             border: 1px solid var(--bordes);
             border-radius: var(--radio-pequeno);
+        }
+
+        .enlace-apoyo-autor {
+            margin-top: 0.75rem;
+            padding: 0.75rem;
+            border-left: 3px solid var(--azul);
+            background: var(--azul-claro);
+        }
+
+        .enlace-apoyo-autor p {
+            margin: 0.5rem 0 0;
+        }
+
+        .modelo-3d-visor {
+            margin: 24px 0;
+            padding: 18px;
+            border: 1px solid var(--bordes);
+            border-radius: var(--radio-pequeno);
+            background: var(--superficie);
+        }
+
+        .modelo-3d-visor model-viewer {
+            display: block;
+            width: 100%;
+            height: min(65vh, 560px);
+            min-height: 320px;
+            background: var(--superficie);
+        }
+
+        .modelo-3d-visor img {
+            display: block;
+            width: min(100%, 520px);
+            height: auto;
+            margin: 16px auto;
+            border-radius: var(--radio-pequeno);
+        }
+
+        .modelo-3d-visor figcaption p {
+            margin: 0.5rem 0;
         }
     </style>
 </head>
@@ -355,8 +480,14 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
         <main class="contenido-visor">
             <section class="bienvenida-visor">
                 <h1>Publicación no disponible</h1>
-                <p>No encontramos esta publicación o ya no está disponible públicamente.</p>
-                <a class="boton" href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Dashboards/dashboard_visor.php">
+                <p>
+                    No encontramos esta publicación o ya no está disponible
+                    públicamente.
+                </p>
+                <a
+                    class="boton"
+                    href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Dashboards/dashboard_visor.php"
+                >
                     Volver a publicaciones
                 </a>
             </section>
@@ -384,11 +515,43 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                     <?php endif; ?>
 
                     <div class="articulo-metadata">
-                        <span>Autor: <?php echo escaparDetallePublicacion($publicacion['autor'] ?? 'Autor no disponible'); ?></span>
-                        <span>Tipo: <?php echo escaparDetallePublicacion($publicacion['tipo']); ?></span>
-                        <span>Plantilla: <?php echo escaparDetallePublicacion(ucfirst($plantilla)); ?></span>
-                        <span>Publicada: <?php echo escaparDetallePublicacion(fechaDetallePublicacion($publicacion['fecha_publicacion'] ?? null)); ?></span>
+                        <span>
+                            Autor:
+                            <?php echo escaparDetallePublicacion($publicacion['autor'] ?? 'Autor no disponible'); ?>
+                        </span>
+                        <span>
+                            Tipo:
+                            <?php echo escaparDetallePublicacion($publicacion['tipo']); ?>
+                        </span>
+                        <span>
+                            Plantilla:
+                            <?php echo escaparDetallePublicacion(ucfirst($plantilla)); ?>
+                        </span>
+                        <span>
+                            Publicada:
+                            <?php echo escaparDetallePublicacion(fechaDetallePublicacion($publicacion['fecha_publicacion'] ?? null)); ?>
+                        </span>
                     </div>
+
+                    <?php if ($urlApoyoAutor !== ''): ?>
+                        <div class="enlace-apoyo-autor">
+                            <a
+                                class="boton boton-secundario"
+                                href="<?php echo escaparDetallePublicacion($urlApoyoAutor); ?>"
+                                target="_blank"
+                                rel="noopener noreferrer nofollow"
+                                aria-label="Apoyar al autor <?php echo escaparDetallePublicacion($publicacion['autor'] ?? ''); ?> en un servicio externo"
+                            >
+                                Apoyar al autor
+                            </a>
+                            <p>
+                                <small>
+                                    Se abrirá un servicio externo. Vita Sacra no
+                                    procesa ni registra ese pago.
+                                </small>
+                            </p>
+                        </div>
+                    <?php endif; ?>
 
                     <?php
                     $puedeReportarPublicacion = $idUsuario === null
@@ -396,7 +559,10 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                     ?>
                     <?php if ($puedeReportarPublicacion): ?>
                         <p>
-                            <a class="boton boton-secundario" href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/reportar_contenido.php?tipo=publicacion&id=<?php echo (int)$publicacion['id_blog']; ?>">
+                            <a
+                                class="boton boton-secundario"
+                                href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/reportar_contenido.php?tipo=publicacion&id=<?php echo (int)$publicacion['id_blog']; ?>"
+                            >
                                 Reportar publicación
                             </a>
                         </p>
@@ -420,11 +586,16 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                         diagnóstico ni tratamiento de un profesional de la salud.
                     </p>
                     <?php if (!empty($publicacion['advertencia'])): ?>
-                        <p><?php echo nl2br(escaparDetallePublicacion($publicacion['advertencia'])); ?></p>
+                        <p>
+                            <?php echo nl2br(escaparDetallePublicacion($publicacion['advertencia'])); ?>
+                        </p>
                     <?php endif; ?>
                 </aside>
 
-                <section class="contenido-articulo" aria-label="Contenido de la publicación">
+                <section
+                    class="contenido-articulo"
+                    aria-label="Contenido de la publicación"
+                >
                     <?php if ($bloques === []): ?>
                         <p>Esta publicación no cuenta con contenido adicional.</p>
                     <?php else: ?>
@@ -435,31 +606,61 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                             $tipoRecurso = (string)($bloque['tipo_recurso'] ?? '');
                             $recursoAprobado =
                                 ($bloque['estatus_recurso'] ?? '') === 'aprobado';
-                            $urlRecurso = $recursoAprobado
-                                ? rutaDetallePublicacion($bloque['recurso_url'] ?? '')
+                            $urlRecurso = '';
+                            if ($recursoAprobado) {
+                                $urlRecurso = $tipoRecurso === 'modelo_3d'
+                                    ? RUTA_WEB
+                                        . '/Funciones/servir_modelo_3d.php?id='
+                                        . (int)($bloque['recurso_id'] ?? 0)
+                                    : rutaDetallePublicacion(
+                                        $bloque['recurso_url'] ?? ''
+                                    );
+                            }
+                            $miniaturaModelo = $recursoAprobado
+                                ? rutaDetallePublicacion(
+                                    $bloque['modelo_miniatura'] ?? ''
+                                )
+                                : '';
+                            $urlFuenteModelo = $recursoAprobado
+                                ? rutaDetallePublicacion(
+                                    $bloque['modelo_fuente_url'] ?? ''
+                                )
+                                : '';
+                            $urlLicenciaModelo = $recursoAprobado
+                                ? rutaDetallePublicacion(
+                                    $bloque['modelo_licencia_url'] ?? ''
+                                )
                                 : '';
                             ?>
                             <?php if ($tipo === 'titulo'): ?>
                                 <h2><?php echo escaparDetallePublicacion($contenido); ?></h2>
                             <?php elseif ($tipo === 'parrafo'): ?>
-                                <p class="bloque-parrafo"><?php echo nl2br(escaparDetallePublicacion($contenido)); ?></p>
+                                <p class="bloque-parrafo">
+                                    <?php echo nl2br(escaparDetallePublicacion($contenido)); ?>
+                                </p>
                             <?php elseif ($tipo === 'lista'): ?>
                                 <ul class="bloque-lista">
                                     <?php foreach (preg_split('/\r\n|\r|\n/', $contenido) ?: [] as $elemento): ?>
                                         <?php if (trim($elemento) !== ''): ?>
-                                            <li><?php echo escaparDetallePublicacion(trim($elemento)); ?></li>
+                                            <li>
+                                                <?php echo escaparDetallePublicacion(trim($elemento)); ?>
+                                            </li>
                                         <?php endif; ?>
                                     <?php endforeach; ?>
                                 </ul>
                             <?php elseif ($tipo === 'cita'): ?>
-                                <blockquote class="bloque-cita"><?php echo nl2br(escaparDetallePublicacion($contenido)); ?></blockquote>
+                                <blockquote class="bloque-cita">
+                                    <?php echo nl2br(escaparDetallePublicacion($contenido)); ?>
+                                </blockquote>
                             <?php elseif ($tipo === 'enlace'): ?>
-                                <?php
-                                $urlEnlace = rutaDetallePublicacion($contenido);
-                                ?>
+                                <?php $urlEnlace = rutaDetallePublicacion($contenido); ?>
                                 <?php if ($urlEnlace !== ''): ?>
                                     <p class="bloque-recurso">
-                                        <a href="<?php echo escaparDetallePublicacion($urlEnlace); ?>" target="_blank" rel="noopener noreferrer">
+                                        <a
+                                            href="<?php echo escaparDetallePublicacion($urlEnlace); ?>"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                        >
                                             Consultar enlace
                                         </a>
                                     </p>
@@ -472,25 +673,89 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                                         loading="lazy"
                                     >
                                     <?php if (!empty($bloque['recurso_titulo'])): ?>
-                                        <figcaption><?php echo escaparDetallePublicacion($bloque['recurso_titulo']); ?></figcaption>
+                                        <figcaption>
+                                            <?php echo escaparDetallePublicacion($bloque['recurso_titulo']); ?>
+                                        </figcaption>
                                     <?php endif; ?>
                                 </figure>
                             <?php elseif ($tipo === 'pdf' && $tipoRecurso === 'pdf' && $urlRecurso !== ''): ?>
                                 <p class="bloque-pdf">
-                                    <a href="<?php echo escaparDetallePublicacion($urlRecurso); ?>" target="_blank" rel="noopener noreferrer">
+                                    <a
+                                        href="<?php echo escaparDetallePublicacion($urlRecurso); ?>"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
                                         <?php echo escaparDetallePublicacion($bloque['recurso_titulo'] ?: 'Abrir documento PDF'); ?>
                                     </a>
                                 </p>
-                            <?php elseif (
-                                in_array($tipo, ['video', 'modelo_3d'], true)
-                                && $tipoRecurso === ($tipo === 'video' ? 'video' : 'modelo_3d')
-                                && $urlRecurso !== ''
-                            ): ?>
+                            <?php elseif ($tipo === 'video' && $tipoRecurso === 'video' && $urlRecurso !== ''): ?>
                                 <p class="bloque-recurso">
-                                    <a href="<?php echo escaparDetallePublicacion($urlRecurso); ?>" target="_blank" rel="noopener noreferrer">
-                                        <?php echo escaparDetallePublicacion($bloque['recurso_titulo'] ?: ($tipo === 'video' ? 'Ver video relacionado' : 'Consultar modelo 3D')); ?>
+                                    <a
+                                        href="<?php echo escaparDetallePublicacion($urlRecurso); ?>"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        <?php echo escaparDetallePublicacion($bloque['recurso_titulo'] ?: 'Ver video relacionado'); ?>
                                     </a>
                                 </p>
+                            <?php elseif (
+                                $tipo === 'modelo_3d'
+                                && $tipoRecurso === 'modelo_3d'
+                                && $recursoAprobado
+                                && $urlRecurso !== ''
+                                && $miniaturaModelo !== ''
+                                && $urlFuenteModelo !== ''
+                                && $urlLicenciaModelo !== ''
+                                && !empty($bloque['modelo_organo'])
+                                && !empty($bloque['modelo_descripcion'])
+                                && !empty($bloque['modelo_fuente_nombre'])
+                                && !empty($bloque['modelo_autor_atribucion'])
+                            ): ?>
+                                <figure class="modelo-3d-visor">
+                                    <h2>
+                                        <?php echo escaparDetallePublicacion($bloque['recurso_titulo'] ?: 'Modelo anatómico 3D'); ?>
+                                    </h2>
+                                    <model-viewer
+                                        src="<?php echo escaparDetallePublicacion($urlRecurso); ?>"
+                                        alt="<?php echo escaparDetallePublicacion($bloque['modelo_descripcion']); ?>"
+                                        poster="<?php echo escaparDetallePublicacion($miniaturaModelo); ?>"
+                                        camera-controls
+                                        auto-rotate
+                                        ar
+                                        loading="lazy"
+                                        shadow-intensity="1"
+                                        interaction-prompt="auto"
+                                    >
+                                        <p>El visor 3D no está disponible en este navegador.</p>
+                                    </model-viewer>
+                                    <figcaption>
+                                        <p><strong>Órgano:</strong> <?php echo escaparDetallePublicacion(ucfirst((string)$bloque['modelo_organo'])); ?></p>
+                                        <p><?php echo nl2br(escaparDetallePublicacion($bloque['modelo_descripcion'])); ?></p>
+                                        <p><strong>Autoría:</strong> <?php echo escaparDetallePublicacion($bloque['modelo_autor_atribucion']); ?></p>
+                                        <p>
+                                            <strong>Fuente:</strong>
+                                            <a href="<?php echo escaparDetallePublicacion($urlFuenteModelo); ?>" target="_blank" rel="noopener noreferrer">
+                                                <?php echo escaparDetallePublicacion($bloque['modelo_fuente_nombre']); ?>
+                                            </a>
+                                        </p>
+                                        <p>
+                                            <strong>Licencia:</strong>
+                                            <a href="<?php echo escaparDetallePublicacion($urlLicenciaModelo); ?>" target="_blank" rel="noopener noreferrer">
+                                                <?php echo escaparDetallePublicacion($bloque['recurso_licencia'] ?: 'Consultar términos'); ?>
+                                            </a>
+                                        </p>
+                                        <img
+                                            src="<?php echo escaparDetallePublicacion($miniaturaModelo); ?>"
+                                            alt="Miniatura del modelo anatómico: <?php echo escaparDetallePublicacion($bloque['modelo_descripcion']); ?>"
+                                            loading="lazy"
+                                        >
+                                        <p>
+                                            <a href="<?php echo escaparDetallePublicacion($urlRecurso); ?>" target="_blank" rel="noopener noreferrer">
+                                                Abrir o descargar el archivo 3D
+                                            </a>
+                                        </p>
+                                    </figcaption>
+                                </figure>
                             <?php endif; ?>
                         <?php endforeach; ?>
                     <?php endif; ?>
@@ -501,14 +766,25 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                         <h2>Recursos relacionados</h2>
                         <ul>
                             <?php foreach ($recursos as $recurso): ?>
-                                <?php $urlRecursoLista = rutaDetallePublicacion($recurso['url'] ?? ''); ?>
+                                <?php
+                                $urlRecursoLista = rutaDetallePublicacion(
+                                    $recurso['url'] ?? ''
+                                );
+                                ?>
                                 <?php if ($urlRecursoLista !== ''): ?>
                                     <li>
-                                        <a href="<?php echo escaparDetallePublicacion($urlRecursoLista); ?>" target="_blank" rel="noopener noreferrer">
+                                        <a
+                                            href="<?php echo escaparDetallePublicacion($urlRecursoLista); ?>"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                        >
                                             <?php echo escaparDetallePublicacion($recurso['titulo'] ?: 'Consultar recurso'); ?>
                                         </a>
                                         <?php if (!empty($recurso['licencia'])): ?>
-                                            <span>Licencia: <?php echo escaparDetallePublicacion($recurso['licencia']); ?></span>
+                                            <span>
+                                                Licencia:
+                                                <?php echo escaparDetallePublicacion($recurso['licencia']); ?>
+                                            </span>
                                         <?php endif; ?>
                                     </li>
                                 <?php endif; ?>
@@ -526,11 +802,21 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                             <?php foreach ($fuentes as $fuente): ?>
                                 <?php $urlFuente = rutaDetallePublicacion($fuente['url'] ?? ''); ?>
                                 <li>
-                                    <strong><?php echo escaparDetallePublicacion($fuente['titulo']); ?></strong>
-                                    <?php if (!empty($fuente['autor'])): ?> — <?php echo escaparDetallePublicacion($fuente['autor']); ?><?php endif; ?>
-                                    <?php if (!empty($fuente['anio'])): ?> (<?php echo (int)$fuente['anio']; ?>)<?php endif; ?>
+                                    <strong>
+                                        <?php echo escaparDetallePublicacion($fuente['titulo']); ?>
+                                    </strong>
+                                    <?php if (!empty($fuente['autor'])): ?>
+                                        — <?php echo escaparDetallePublicacion($fuente['autor']); ?>
+                                    <?php endif; ?>
+                                    <?php if (!empty($fuente['anio'])): ?>
+                                        (<?php echo (int)$fuente['anio']; ?>)
+                                    <?php endif; ?>
                                     <?php if ($urlFuente !== ''): ?>
-                                        — <a href="<?php echo escaparDetallePublicacion($urlFuente); ?>" target="_blank" rel="noopener noreferrer">Consultar fuente</a>
+                                        — <a
+                                            href="<?php echo escaparDetallePublicacion($urlFuente); ?>"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                        >Consultar fuente</a>
                                     <?php endif; ?>
                                 </li>
                             <?php endforeach; ?>
@@ -542,7 +828,10 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                     <h2>Valoración educativa</h2>
 
                     <?php if (is_array($flashValoracion)): ?>
-                        <div class="<?php echo ($flashValoracion['tipo'] ?? '') === 'exito' ? 'mensaje-exito' : 'mensaje-error'; ?>" role="status">
+                        <div
+                            class="<?php echo ($flashValoracion['tipo'] ?? '') === 'exito' ? 'mensaje-exito' : 'mensaje-error'; ?>"
+                            role="status"
+                        >
                             <?php echo escaparDetallePublicacion($flashValoracion['mensaje'] ?? ''); ?>
                         </div>
                     <?php endif; ?>
@@ -551,7 +840,10 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                         <p class="valoracion-promedio">Sin valoraciones</p>
                     <?php else: ?>
                         <p class="valoracion-promedio">
-                            <strong><?php echo number_format($metricasValoracion['promedio'], 1, '.', ','); ?> / 5</strong>
+                            <strong>
+                                <?php echo number_format($metricasValoracion['promedio'], 1, '.', ','); ?>
+                                / 5
+                            </strong>
                             · <?php echo (int)$metricasValoracion['total']; ?>
                             <?php echo $metricasValoracion['total'] === 1 ? 'valoración' : 'valoraciones'; ?>
                         </p>
@@ -560,7 +852,9 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                     <?php if ($idUsuario !== null): ?>
                         <p>
                             <?php if ($miValoracion !== null): ?>
-                                Tu valoración actual: <?php echo (int)$miValoracion; ?> de 5. Puedes cambiarla.
+                                Tu valoración actual:
+                                <?php echo (int)$miValoracion; ?> de 5.
+                                Puedes cambiarla.
                             <?php else: ?>
                                 ¿Te resultó útil esta publicación?
                             <?php endif; ?>
@@ -571,8 +865,16 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                             action="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/valorar_publicacion.php"
                             method="POST"
                         >
-                            <input type="hidden" name="csrf_token" value="<?php echo escaparDetallePublicacion($csrf); ?>">
-                            <input type="hidden" name="id_blog" value="<?php echo (int)$publicacion['id_blog']; ?>">
+                            <input
+                                type="hidden"
+                                name="csrf_token"
+                                value="<?php echo escaparDetallePublicacion($csrf); ?>"
+                            >
+                            <input
+                                type="hidden"
+                                name="id_blog"
+                                value="<?php echo (int)$publicacion['id_blog']; ?>"
+                            >
 
                             <fieldset class="escala-estrellas">
                                 <legend>Selecciona de 1 a 5 estrellas</legend>
@@ -585,7 +887,10 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                                         <?php echo $miValoracion === $estrella ? 'checked' : ''; ?>
                                         required
                                     >
-                                    <label for="estrella-<?php echo $estrella; ?>" title="<?php echo $estrella; ?> estrellas">★</label>
+                                    <label
+                                        for="estrella-<?php echo $estrella; ?>"
+                                        title="<?php echo $estrella; ?> estrellas"
+                                    >★</label>
                                 <?php endfor; ?>
                             </fieldset>
 
@@ -594,11 +899,15 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                             </button>
                         </form>
                         <small class="texto-secundario">
-                            La valoración expresa utilidad y no certifica calidad médica.
+                            La valoración expresa utilidad y no certifica
+                            calidad médica.
                         </small>
                     <?php else: ?>
                         <p>
-                            <a class="boton boton-secundario" href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/login.php">
+                            <a
+                                class="boton boton-secundario"
+                                href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/login.php"
+                            >
                                 Inicia sesión para valorar
                             </a>
                         </p>
@@ -609,32 +918,43 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                     <h2>Comentarios (<?php echo count($comentarios); ?>)</h2>
 
                     <?php if (is_array($flashComentario)): ?>
-                        <div class="<?php echo ($flashComentario['tipo'] ?? '') === 'exito' ? 'mensaje-exito' : 'mensaje-error'; ?>" role="status">
+                        <div
+                            class="<?php echo ($flashComentario['tipo'] ?? '') === 'exito' ? 'mensaje-exito' : 'mensaje-error'; ?>"
+                            role="status"
+                        >
                             <?php echo escaparDetallePublicacion($flashComentario['mensaje'] ?? ''); ?>
                         </div>
                     <?php endif; ?>
 
                     <?php if ($comentarios === []): ?>
-                        <div class="mensaje-vacio">Todavía no hay comentarios aprobados.</div>
+                        <div class="mensaje-vacio">
+                            Todavía no hay comentarios aprobados.
+                        </div>
                     <?php else: ?>
                         <div class="actividad-admin">
                             <?php foreach ($comentarios as $comentario): ?>
                                 <article class="tarjeta-actividad">
                                     <p>
-                                        <strong><?php echo escaparDetallePublicacion($comentario['usuario'] ?? 'Usuario'); ?></strong>
+                                        <strong>
+                                            <?php echo escaparDetallePublicacion($comentario['usuario'] ?? 'Usuario'); ?>
+                                        </strong>
                                         · <?php echo escaparDetallePublicacion(fechaDetallePublicacion($comentario['fecha'])); ?>
                                     </p>
                                     <?php if ($comentario['com_padre_id'] !== null): ?>
                                         <span class="estado">Respuesta</span>
                                     <?php endif; ?>
-                                    <p><?php echo nl2br(escaparDetallePublicacion($comentario['comentario'])); ?></p>
+                                    <p>
+                                        <?php echo nl2br(escaparDetallePublicacion($comentario['comentario'])); ?>
+                                    </p>
 
                                     <?php
                                     $puedeReportarComentario = $idUsuario === null
                                         || $idUsuario !== (int)$comentario['usr_id'];
                                     ?>
                                     <?php if ($puedeReportarComentario): ?>
-                                        <a href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/reportar_contenido.php?tipo=comentario&id=<?php echo (int)$comentario['id_com']; ?>">
+                                        <a
+                                            href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/reportar_contenido.php?tipo=comentario&id=<?php echo (int)$comentario['id_com']; ?>"
+                                        >
                                             Reportar comentario
                                         </a>
                                     <?php endif; ?>
@@ -644,17 +964,44 @@ if (!in_array($plantilla, ['clasica', 'divulgativa', 'visual'], true)) {
                     <?php endif; ?>
 
                     <?php if ($idUsuario !== null): ?>
-                        <form action="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/comentar_publicacion.php" method="POST">
-                            <input type="hidden" name="csrf_token" value="<?php echo escaparDetallePublicacion($csrf); ?>">
-                            <input type="hidden" name="id_blog" value="<?php echo (int)$publicacion['id_blog']; ?>">
+                        <form
+                            action="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/comentar_publicacion.php"
+                            method="POST"
+                        >
+                            <input
+                                type="hidden"
+                                name="csrf_token"
+                                value="<?php echo escaparDetallePublicacion($csrf); ?>"
+                            >
+                            <input
+                                type="hidden"
+                                name="id_blog"
+                                value="<?php echo (int)$publicacion['id_blog']; ?>"
+                            >
                             <label for="comentario">Escribe un comentario</label>
-                            <textarea id="comentario" name="comentario" rows="5" maxlength="3000" required></textarea>
-                            <small>Máximo 3000 caracteres. Los comentarios nuevos se revisan antes de mostrarse.</small>
-                            <p><button class="boton" type="submit">Enviar comentario</button></p>
+                            <textarea
+                                id="comentario"
+                                name="comentario"
+                                rows="5"
+                                maxlength="3000"
+                                required
+                            ></textarea>
+                            <small>
+                                Máximo 3000 caracteres. Los comentarios nuevos
+                                se revisan antes de mostrarse.
+                            </small>
+                            <p>
+                                <button class="boton" type="submit">
+                                    Enviar comentario
+                                </button>
+                            </p>
                         </form>
                     <?php else: ?>
                         <p>
-                            <a class="boton" href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/login.php">
+                            <a
+                                class="boton"
+                                href="<?php echo escaparDetallePublicacion(RUTA_WEB); ?>/Funciones/login.php"
+                            >
                                 Inicia sesión para comentar
                             </a>
                         </p>

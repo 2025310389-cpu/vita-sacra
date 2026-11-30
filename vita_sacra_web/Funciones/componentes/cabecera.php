@@ -24,10 +24,15 @@ function vitaSacraRenderCabecera(
             ['id' => 'usuarios', 'texto' => 'Usuarios y roles', 'ruta' => '/Funciones/gestionar_usuarios.php'],
             ['id' => 'solicitudes-rol', 'texto' => 'Solicitudes de rol', 'ruta' => '/Funciones/revisar_solicitudes_rol.php'],
             ['id' => 'revision', 'texto' => 'Revisión editorial', 'ruta' => '/Funciones/revisar_publicaciones.php'],
+            ['id' => 'biblioteca-3d', 'texto' => 'Biblioteca anatómica 3D', 'ruta' => '/Funciones/gestionar_modelos_3d.php'],
+            ['id' => 'biblioteca-3d-publica', 'texto' => 'Catálogo 3D público', 'ruta' => '/Funciones/biblioteca_modelos_3d.php'],
             ['id' => 'comentarios', 'texto' => 'Comentarios', 'ruta' => '/Funciones/moderar_comentarios.php'],
+            ['id' => 'terminos-moderacion', 'texto' => 'Términos de moderación', 'ruta' => '/Funciones/gestionar_terminos_moderacion.php'],
             ['id' => 'reportes', 'texto' => 'Reportes', 'ruta' => '/Funciones/gestionar_reportes.php'],
             ['id' => 'gestionar', 'texto' => 'Publicaciones', 'ruta' => '/Funciones/gestionar_publicaciones.php'],
-            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php']
+            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php'],
+            ['id' => 'pagos', 'texto' => 'Aportaciones', 'ruta' => '/Funciones/revisar_aportaciones.php'],
+            ['id' => 'promociones', 'texto' => 'Revisión de promociones', 'ruta' => '/Funciones/revisar_promociones.php']
         ],
         'autor' => [
             ['id' => 'inicio', 'texto' => 'Mi panel', 'ruta' => '/Dashboards/dashboard_autor.php'],
@@ -35,20 +40,31 @@ function vitaSacraRenderCabecera(
             ['id' => 'gestionar', 'texto' => 'Mis publicaciones', 'ruta' => '/Funciones/gestionar_publicaciones.php'],
             ['id' => 'solicitar-rol', 'texto' => 'Solicitar rol', 'ruta' => '/Funciones/solicitar_rol.php'],
             ['id' => 'visor', 'texto' => 'Explorar', 'ruta' => '/Dashboards/dashboard_visor.php'],
-            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php']
+            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php'],
+            ['id' => 'biblioteca-3d-publica', 'texto' => 'Modelos anatómicos', 'ruta' => '/Funciones/biblioteca_modelos_3d.php']
+        ],
+        'anunciante' => [
+            ['id' => 'inicio', 'texto' => 'Inicio', 'ruta' => '/Dashboards/dashboard_visor.php'],
+            ['id' => 'categorias', 'texto' => 'Categorías', 'ruta' => '#categorias'],
+            ['id' => 'publicaciones', 'texto' => 'Publicaciones', 'ruta' => '#publicaciones'],
+            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php'],
+            ['id' => 'biblioteca-3d-publica', 'texto' => 'Modelos anatómicos', 'ruta' => '/Funciones/biblioteca_modelos_3d.php'],
+            ['id' => 'promociones', 'texto' => 'Mis promociones', 'ruta' => '/Funciones/mis_promociones.php']
         ],
         'visor' => [
             ['id' => 'inicio', 'texto' => 'Inicio', 'ruta' => '/Dashboards/dashboard_visor.php'],
             ['id' => 'categorias', 'texto' => 'Categorías', 'ruta' => '#categorias'],
             ['id' => 'publicaciones', 'texto' => 'Publicaciones', 'ruta' => '#publicaciones'],
             ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php'],
+            ['id' => 'biblioteca-3d-publica', 'texto' => 'Modelos anatómicos', 'ruta' => '/Funciones/biblioteca_modelos_3d.php'],
             ['id' => 'solicitar-rol', 'texto' => 'Solicitar rol', 'ruta' => '/Funciones/solicitar_rol.php']
         ],
         'visitante' => [
             ['id' => 'inicio', 'texto' => 'Inicio', 'ruta' => '/Dashboards/dashboard_visor.php'],
             ['id' => 'categorias', 'texto' => 'Categorías', 'ruta' => '#categorias'],
             ['id' => 'publicaciones', 'texto' => 'Publicaciones', 'ruta' => '#publicaciones'],
-            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php']
+            ['id' => 'directorio', 'texto' => 'Directorio', 'ruta' => '/Funciones/establecimientos.php'],
+            ['id' => 'biblioteca-3d-publica', 'texto' => 'Modelos anatómicos', 'ruta' => '/Funciones/biblioteca_modelos_3d.php']
         ]
     ];
 
@@ -58,9 +74,20 @@ function vitaSacraRenderCabecera(
         );
     }
 
+    $enlaceAportaciones = [
+        'id' => 'aportaciones',
+        'texto' => 'Aportar',
+        'ruta' => '/Funciones/aportaciones.php'
+    ];
+
+    foreach (['autor', 'anunciante', 'visor', 'visitante'] as $rolPublico) {
+        $menus[$rolPublico][] = $enlaceAportaciones;
+    }
+
     $etiquetasRol = [
         'administrador' => 'Administrador',
         'autor' => 'Autor',
+        'anunciante' => 'Anunciante',
         'visor' => 'Lector',
         'visitante' => 'Explorando como visitante'
     ];
@@ -151,6 +178,22 @@ function vitaSacraRenderCabecera(
                                 <?php echo vitaSacraEscaparCabecera($etiquetasRol[$rol]); ?>
                             </span>
                         </div>
+
+                        <a
+                            class="boton boton-secundario"
+                            href="<?php echo vitaSacraEscaparCabecera($base . '/Funciones/gestionar_passkeys.php'); ?>"
+                        >
+                            Administrar passkeys
+                        </a>
+
+                        <?php if ($rol === 'autor'): ?>
+                            <a
+                                class="boton boton-secundario"
+                                href="<?php echo vitaSacraEscaparCabecera($base . '/Funciones/configurar_enlace_apoyo.php'); ?>"
+                            >
+                                Configurar apoyo externo
+                            </a>
+                        <?php endif; ?>
 
                         <form
                             action="<?php echo vitaSacraEscaparCabecera($base . '/Conexiones/cerrar_sesion.php'); ?>"

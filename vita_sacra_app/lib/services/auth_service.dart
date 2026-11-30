@@ -45,9 +45,16 @@ class AuthService {
     required String nombre,
     required String correo,
     required String contrasena,
+    required bool aceptaPrivacidad,
   }) async {
     if (nombre.trim().isEmpty || correo.trim().isEmpty || contrasena.isEmpty) {
       throw const ApiException('Todos los campos son obligatorios.');
+    }
+
+    if (!aceptaPrivacidad) {
+      throw const ApiException(
+        'Debes leer y aceptar el Aviso de Privacidad para crear tu cuenta.',
+      );
     }
 
     return _api.post(
@@ -56,6 +63,7 @@ class AuthService {
         'nom_usr': nombre.trim(),
         'mail': correo.trim().toLowerCase(),
         'contrasena': contrasena,
+        'acepta_privacidad': aceptaPrivacidad,
       },
     );
   }

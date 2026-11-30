@@ -349,14 +349,19 @@ class _ComentariosViewState extends State<ComentariosView> {
                       itemCount: _catalogo.length,
                       itemBuilder: (contexto, indice) {
                         final Map<String, dynamic> recurso = _catalogo[indice];
+
                         final String titulo =
                             recurso['titulo']?.toString().trim() ?? '';
+
                         final String tipo =
                             recurso['tipo']?.toString() ?? 'recurso';
+
                         final String licencia =
                             recurso['licencia']?.toString() ?? '';
+
                         final String procedencia =
                             recurso['procedencia']?.toString() ?? '';
+
                         final String? url = _urlRecurso(recurso['url']);
 
                         return ListTile(
@@ -425,6 +430,7 @@ class _ComentariosViewState extends State<ComentariosView> {
     final int? comentarioPadreId = _comentarioPadreId;
     final String contenido = _comentarioController.text.trim();
     final XFile? imagen = _imagenSeleccionada;
+
     final int? recursoCatalogoId = _convertirEntero(
       _recursoCatalogoSeleccionado?['id_recurso'],
     );
@@ -505,10 +511,15 @@ class _ComentariosViewState extends State<ComentariosView> {
 
       _formKey.currentState?.reset();
 
+      final bool comentarioPendiente =
+          respuesta is Map && respuesta['estatus'] == 2;
+
       final bool imagenPendiente =
           respuesta is Map && respuesta['estatus_imagen'] == 'pendiente';
 
-      final String mensaje = imagenPendiente
+      final String mensaje = comentarioPendiente
+          ? 'Comentario enviado y pendiente de revisión.'
+          : imagenPendiente
           ? 'Comentario publicado. La imagen quedará visible después de su revisión.'
           : recursoCatalogoId != null
           ? 'Comentario publicado con el recurso aprobado.'
@@ -545,6 +556,7 @@ class _ComentariosViewState extends State<ComentariosView> {
 
   Widget _crearComentario(Map<String, dynamic> comentario) {
     final ColorScheme colores = Theme.of(context).colorScheme;
+
     final int? comentarioPadreId = _convertirEntero(comentario['com_padre_id']);
 
     return Column(
@@ -563,7 +575,8 @@ class _ComentariosViewState extends State<ComentariosView> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Respuesta al comentario #$comentarioPadreId',
+                    'Respuesta al comentario '
+                    '#$comentarioPadreId',
                     style: TextStyle(
                       fontSize: 12,
                       color: colores.onSurfaceVariant,
@@ -611,7 +624,8 @@ class _ComentariosViewState extends State<ComentariosView> {
     if (_comentarios.isEmpty) {
       return const Center(
         child: Text(
-          'Todavía no hay comentarios. Sé el primero en participar.',
+          'Todavía no hay comentarios. '
+          'Sé el primero en participar.',
           textAlign: TextAlign.center,
         ),
       );
@@ -646,6 +660,7 @@ class _ComentariosViewState extends State<ComentariosView> {
     if (_recursoCatalogoSeleccionado != null) {
       final String titulo =
           _recursoCatalogoSeleccionado!['titulo']?.toString().trim() ?? '';
+
       final String tipo =
           _recursoCatalogoSeleccionado!['tipo']?.toString() ?? 'recurso';
 
@@ -722,7 +737,8 @@ class _ComentariosViewState extends State<ComentariosView> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Comparte tus opiniones, emojis y recursos aprobados.',
+                    'Comparte tus opiniones, emojis '
+                    'y recursos aprobados.',
                     style: TextStyle(color: colores.onSurfaceVariant),
                   ),
                 ],
@@ -771,7 +787,8 @@ class _ComentariosViewState extends State<ComentariosView> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Respondiendo a ${_autorRespuesta ?? "Usuario"}',
+                                'Respondiendo a '
+                                '${_autorRespuesta ?? "Usuario"}',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: colores.onPrimaryContainer,
@@ -800,7 +817,9 @@ class _ComentariosViewState extends State<ComentariosView> {
                         labelText: _comentarioPadreId == null
                             ? 'Escribir comentario'
                             : 'Escribir respuesta',
-                        hintText: 'Comparte tu opinión o usa emojis...',
+                        hintText:
+                            'Comparte tu opinión '
+                            'o usa emojis...',
                         border: const OutlineInputBorder(),
                       ),
                       validator: _validarComentario,

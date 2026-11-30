@@ -27,6 +27,7 @@ router = APIRouter(
 )
 
 DURACION_TOKEN_VERIFICACION_HORAS = 24
+VERSION_AVISO_PRIVACIDAD = "1.0"
 
 
 class UsuarioRegistro(BaseModel):
@@ -36,6 +37,7 @@ class UsuarioRegistro(BaseModel):
     mail: EmailStr
     contrasena: str = Field(min_length=8, max_length=128)
     dir_usr: str | None = Field(default=None, max_length=255)
+    acepta_privacidad: Literal[True]
 
 
 class SolicitudVerificacionCorreo(BaseModel):
@@ -238,6 +240,25 @@ def registrar_usuario(
         )
 
         usuario_id = resultado.lastrowid
+
+        db.execute(
+            text("""
+                insert into consentimientos_privacidad (
+                    usr_id,
+                    version_aviso,
+                    canal
+                )
+                values (
+                    :usr_id,
+                    :version_aviso,
+                    'movil'
+                )
+            """),
+            {
+                "usr_id": usuario_id,
+                "version_aviso": VERSION_AVISO_PRIVACIDAD
+            }
+        )
 
         _crear_y_enviar_verificacion(
             db,

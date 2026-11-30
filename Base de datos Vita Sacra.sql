@@ -927,3 +927,231 @@ CREATE TABLE IF NOT EXISTS solicitudes_rol_temas (
         REFERENCES categorias(id_categoria)
         ON DELETE RESTRICT
 ) ENGINE=InnoDB;
+
+-- RQF-W-15: ejecutar después del esquema base.
+-- Las versiones antiguas recibirán la plantilla actualmente asignada
+-- a su publicación; el esquema no guardaba la plantilla histórica.
+
+ALTER TABLE versiones_blog
+    ADD COLUMN plantilla_id_snapshot INT NULL
+        AFTER tipo_snapshot;
+
+UPDATE versiones_blog v
+INNER JOIN blog b
+    ON b.id_blog = v.blog_id
+SET v.plantilla_id_snapshot = b.plantilla_id
+WHERE v.plantilla_id_snapshot IS NULL;
+
+ALTER TABLE versiones_blog
+    MODIFY COLUMN plantilla_id_snapshot INT NOT NULL DEFAULT 1,
+    ADD CONSTRAINT fk_versiones_plantilla_snapshot
+        FOREIGN KEY (plantilla_id_snapshot)
+        REFERENCES plantillas(id_plantilla);
+
+ALTER TABLE bloques_version
+    MODIFY COLUMN tipo ENUM(
+        'titulo',
+        'parrafo',
+        'lista',
+        'cita',
+        'imagen',
+        'video',
+        'modelo_3d',
+        'enlace',
+        'pdf'
+    ) NOT NULL;
+
+
+    -- RQF-W-17: solicitudes y verificación de establecimientos.
+-- La tabla establecimientos ya existe en el esquema base.
+
+ALTER TABLE establecimientos
+    MODIFY COLUMN estatus ENUM(
+        'pendiente',
+        'correccion',
+        'aprobado',
+        'rechazado',
+        'oculto'
+    ) NOT NULL DEFAULT 'pendiente',
+    ADD COLUMN IF NOT EXISTS fecha_solicitud DATETIME
+        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS actualizado_en DATETIME NULL,
+    ADD COLUMN IF NOT EXISTS observacion_revision TEXT NULL;
+
+CREATE TABLE IF NOT EXISTS documentos_establecimiento (
+    id_documento INT AUTO_INCREMENT PRIMARY KEY,
+    establecimiento_id INT NOT NULL,
+    subido_por INT NOT NULL,
+    tipo_documento VARCHAR(80) NOT NULL,
+    nombre_original VARCHAR(255) NOT NULL,
+    clave_almacenamiento VARCHAR(255) NOT NULL UNIQUE,
+    mime VARCHAR(100) NOT NULL,
+    tamano_bytes INT UNSIGNED NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    estatus ENUM('recibido', 'validado', 'rechazado')
+        NOT NULL DEFAULT 'recibido',
+    validado_por INT NULL,
+    observacion_validacion VARCHAR(1000) NULL,
+    fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    fecha_revision DATETIME NULL,
+    CONSTRAINT fk_documento_establecimiento
+        FOREIGN KEY (establecimiento_id)
+        REFERENCES establecimientos(id_establecimiento)
+        ON DELETE CASCADE,
+    CONSTRAINT fk_documento_solicitante
+        FOREIGN KEY (subido_por)
+        REFERENCES usuario(id_usr),
+    CONSTRAINT fk_documento_validador
+        FOREIGN KEY (validado_por)
+        REFERENCES usuario(id_usr),
+    INDEX idx_documentos_establecimiento_estado
+        (establecimiento_id, estatus)
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS historial_establecimientos (
+    id_evento INT AUTO_INCREMENT PRIMARY KEY,
+    establecimiento_id INT NOT NULL,
+    actor_id INT NOT NULL,
+    accion ENUM(
+        'solicitud_creada',
+        'datos_actualizados',
+        'correccion_solicitada',
+        'aprobada',
+        'rechazada',
+        'ocultada'
+    ) NOT NULL,
+    estado_anterior VARCHAR(20) NULL,
+    estado_nuevo VARCHAR(20) NOT NULL,
+    observacion TEXT NULL,
+    fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_historial_establecimiento
+        FOREIGN KEY (establecimiento_id)
+        REFERENCES establecimientos(id_establecimiento)
+        ON DELETE CASCADE,
+    CONSTRAINT fk_historial_actor
+        FOREIGN KEY (actor_id)
+        REFERENCES usuario(id_usr),
+    INDEX idx_historial_establecimiento_fecha
+        (establecimiento_id, fecha)
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci;
+
+MariaDB [vitasacra_blog_db]> ALTER TABLE pagos
+    ->     MODIFY COLUMN usr_id INT NULL;
+Query OK, 0 rows affected (0.110 sec)
+Records: 0  Duplicates: 0  Warnings: 0
+
+MariaDB [vitasacra_blog_db]>
+
+  ALTER TABLE usuario
+    ADD COLUMN IF NOT EXISTS enlace_apoyo VARCHAR(500) NULL
+    AFTER dir_usr;
+
+INSERT INTO espacios_promocionales (nombre, precio, dias, activo)
+VALUES
+    ('Básico', 10.00, 7, TRUE),
+    ('Estándar', 25.00, 15, TRUE),
+    ('Destacado', 50.00, 30, TRUE)
+ON DUPLICATE KEY UPDATE
+    precio = VALUES(precio),
+    dias = VALUES(dias),
+    activo = TRUE;
+
+ALTER TABLE promociones
+    MODIFY COLUMN estatus ENUM(
+        'pendiente',
+        'aprobada',
+        'rechazada',
+        'activa',
+        'finalizada',
+        'cancelada',
+        'oculta'
+    ) NOT NULL DEFAULT 'pendiente',
+    ADD COLUMN IF NOT EXISTS fecha_solicitud DATETIME
+        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS fecha_revision DATETIME NULL,
+    ADD COLUMN IF NOT EXISTS observacion_revision TEXT NULL,
+    ADD COLUMN IF NOT EXISTS precio_snapshot DECIMAL(10,2) NULL,
+    ADD COLUMN IF NOT EXISTS dias_snapshot SMALLINT UNSIGNED NULL;
+
+UPDATE promociones p
+INNER JOIN espacios_promocionales e
+    ON e.id_espacio = p.espacio_id
+SET
+    p.precio_snapshot = e.precio,
+    p.dias_snapshot = e.dias
+WHERE p.precio_snapshot IS NULL
+   OR p.dias_snapshot IS NULL;
+
+
+CREATE TABLE IF NOT EXISTS consentimientos_privacidad (
+    id_consentimiento BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    usr_id INT NOT NULL,
+    version_aviso VARCHAR(20) NOT NULL,
+    canal ENUM('web', 'movil') NOT NULL,
+    aceptado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_consentimiento_usuario
+        FOREIGN KEY (usr_id) REFERENCES usuario(id_usr),
+    INDEX idx_consentimiento_usuario_fecha (usr_id, aceptado_en)
+) ENGINE=InnoDB;
+
+
+CREATE TABLE IF NOT EXISTS passkey_usuarios (
+    usr_id INT NOT NULL PRIMARY KEY,
+    user_handle BINARY(32) NOT NULL UNIQUE,
+    creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_passkey_usuarios_usuario
+        FOREIGN KEY (usr_id) REFERENCES usuario(id_usr)
+        ON DELETE CASCADE
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    id_passkey BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    usr_id INT NOT NULL,
+    credential_id VARBINARY(1024) NOT NULL,
+    public_key_cose MEDIUMBLOB NOT NULL,
+    sign_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    transportes JSON NULL,
+    nombre VARCHAR(80) NOT NULL DEFAULT 'Mi dispositivo',
+    creada_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ultimo_uso DATETIME NULL,
+    revocada_en DATETIME NULL,
+    CONSTRAINT uq_passkeys_credential_id
+        UNIQUE (credential_id),
+    CONSTRAINT fk_passkeys_usuario
+        FOREIGN KEY (usr_id) REFERENCES usuario(id_usr)
+        ON DELETE CASCADE,
+    INDEX idx_passkeys_usuario_activa (usr_id, revocada_en)
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE passkeys
+    ADD COLUMN IF NOT EXISTS nombre VARCHAR(80)
+        NOT NULL DEFAULT 'Mi dispositivo',
+    ADD COLUMN IF NOT EXISTS ultimo_uso DATETIME NULL,
+    ADD COLUMN IF NOT EXISTS revocada_en DATETIME NULL,
+    ADD COLUMN IF NOT EXISTS registro_credencial_json LONGTEXT NULL;
+
+CREATE TABLE IF NOT EXISTS modelos_anatomicos (
+    id_recurso INT NOT NULL PRIMARY KEY,
+    organo VARCHAR(40) NOT NULL,
+    descripcion TEXT NOT NULL,
+    miniatura_url VARCHAR(1000) NOT NULL,
+    fuente_nombre VARCHAR(180) NOT NULL,
+    fuente_url VARCHAR(1000) NOT NULL,
+    autor_atribucion VARCHAR(180) NOT NULL,
+    licencia_url VARCHAR(1000) NOT NULL,
+    CONSTRAINT fk_modelos_anatomicos_recurso
+        FOREIGN KEY (id_recurso)
+        REFERENCES recursos(id_recurso)
+        ON DELETE CASCADE,
+    INDEX idx_modelos_anatomicos_organo (organo)
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci;

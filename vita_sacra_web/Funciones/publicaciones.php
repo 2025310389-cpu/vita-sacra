@@ -40,7 +40,8 @@ function bloquesNuevaPublicacion($entrada): array
         'cita',
         'enlace',
         'imagen',
-        'pdf'
+        'pdf',
+        'modelo_3d'
     ];
     $bloques = [];
 
@@ -183,11 +184,29 @@ $plantillas = $mysqli->query(
 )->fetch_all(MYSQLI_ASSOC);
 
 $recursos = $mysqli->query(
-    "SELECT id_recurso, tipo, titulo, url
-     FROM recursos
-     WHERE estatus = 'aprobado'
-       AND tipo IN ('imagen', 'pdf')
-     ORDER BY tipo, titulo"
+    "SELECT
+        r.id_recurso,
+        r.tipo,
+        r.titulo,
+        r.url,
+        r.licencia,
+        m.organo,
+        m.descripcion AS descripcion_modelo,
+        m.fuente_nombre,
+        m.autor_atribucion,
+        m.licencia_url
+     FROM recursos r
+     LEFT JOIN modelos_anatomicos m
+        ON m.id_recurso = r.id_recurso
+     WHERE r.estatus = 'aprobado'
+       AND (
+            r.tipo IN ('imagen', 'pdf')
+            OR (
+                r.tipo = 'modelo_3d'
+                AND m.id_recurso IS NOT NULL
+            )
+       )
+     ORDER BY r.tipo, r.titulo"
 )->fetch_all(MYSQLI_ASSOC);
 
 $recursosPorId = [];
@@ -325,6 +344,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $hayTexto = false;
+        $tiposRecurso = [
+            'imagen' => 'imagen',
+            'pdf' => 'pdf',
+            'modelo_3d' => 'modelo_3d'
+        ];
+
         foreach ($bloquesFormulario as $bloque) {
             if (!$bloque['tipo_valido']) {
                 throw new DomainException('Uno de los tipos de bloque no es válido.');
@@ -357,14 +382,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $hayTexto = true;
             } else {
                 $idRecurso = $bloque['recurso_id'];
-                $tipoRecurso = $tipo === 'imagen' ? 'imagen' : 'pdf';
+                $tipoRecurso = $tiposRecurso[$tipo] ?? null;
                 $recurso = $idRecurso !== null
                     ? ($recursosPorId[$idRecurso] ?? null)
                     : null;
 
-                if (!$recurso || $recurso['tipo'] !== $tipoRecurso) {
+                if (
+                    $tipoRecurso === null
+                    || !$recurso
+                    || $recurso['tipo'] !== $tipoRecurso
+                    || (
+                        $tipo === 'modelo_3d'
+                        && (
+                            empty($recurso['organo'])
+                            || empty($recurso['descripcion_modelo'])
+                            || empty($recurso['fuente_nombre'])
+                            || empty($recurso['autor_atribucion'])
+                            || empty($recurso['licencia_url'])
+                        )
+                    )
+                ) {
                     throw new DomainException(
-                        'Selecciona un recurso aprobado del tipo correspondiente.'
+                        'Selecciona un recurso aprobado y autorizado del tipo correspondiente.'
                     );
                 }
             }
@@ -453,6 +492,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $idVersion = (int)$mysqli->insert_id;
             $insertarVersion->close();
 
+            $verificarModeloActivo = $mysqli->prepare(
+                "SELECT r.id_recurso
+                 FROM recursos r
+                 INNER JOIN modelos_anatomicos m
+                    ON m.id_recurso = r.id_recurso
+                 WHERE r.id_recurso = ?
+                   AND r.tipo = 'modelo_3d'
+                   AND r.estatus = 'aprobado'
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+
+            foreach ($bloquesFormulario as $bloque) {
+                if ($bloque['tipo'] !== 'modelo_3d') {
+                    continue;
+                }
+
+                $idModelo = $bloque['recurso_id'];
+                $verificarModeloActivo->bind_param('i', $idModelo);
+                $verificarModeloActivo->execute();
+                $modeloActivo = $verificarModeloActivo
+                    ->get_result()
+                    ->fetch_assoc();
+
+                if (!$modeloActivo) {
+                    throw new DomainException(
+                        'Uno de los modelos fue retirado. Actualiza la página y selecciona otro.'
+                    );
+                }
+            }
+
+            $verificarModeloActivo->close();
+
             $insertarBloque = $mysqli->prepare(
                 "INSERT INTO bloques_version
                     (version_id, orden, tipo, contenido, recurso_id)
@@ -464,7 +536,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $tipo = $bloque['tipo'];
                 $contenido = in_array(
                     $tipo,
-                    ['imagen', 'pdf'],
+                    ['imagen', 'pdf', 'modelo_3d'],
                     true
                 ) ? null : $bloque['contenido'];
                 $recursoId = $bloque['recurso_id'];
@@ -673,9 +745,9 @@ $enlacePanel = $esAdministrador
                             <legend>Bloque</legend>
                             <label>Tipo
                                 <select name="bloques[<?php echo (int)$indice; ?>][tipo]" class="tipo-bloque">
-                                    <?php foreach (['titulo', 'parrafo', 'lista', 'cita', 'enlace', 'imagen', 'pdf'] as $tipo): ?>
-                                        <option value="<?php echo $tipo; ?>" <?php echo $tipoBloque === $tipo ? 'selected' : ''; ?>>
-                                            <?php echo ucfirst($tipo); ?>
+                                    <?php foreach (['titulo', 'parrafo', 'lista', 'cita', 'enlace', 'imagen', 'pdf', 'modelo_3d'] as $tipo): ?>
+                                        <option value="<?php echo escaparNuevaPublicacion($tipo); ?>" <?php echo $tipoBloque === $tipo ? 'selected' : ''; ?>>
+                                            <?php echo escaparNuevaPublicacion(ucfirst(str_replace('_', ' ', $tipo))); ?>
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
@@ -687,15 +759,34 @@ $enlacePanel = $esAdministrador
                                 <select name="bloques[<?php echo (int)$indice; ?>][recurso_id]">
                                     <option value="">Selecciona un recurso</option>
                                     <?php foreach ($recursos as $recurso): ?>
+                                        <?php
+                                        $etiquetaRecurso = $recurso['titulo']
+                                            ?: $recurso['url'];
+
+                                        if ($recurso['tipo'] === 'modelo_3d') {
+                                            $etiquetaRecurso .= ' — '
+                                                . ucfirst($recurso['organo'])
+                                                . ' — '
+                                                . $recurso['autor_atribucion']
+                                                . ' — '
+                                                . $recurso['licencia'];
+                                        }
+                                        ?>
                                         <option
                                             value="<?php echo (int)$recurso['id_recurso']; ?>"
                                             data-tipo="<?php echo escaparNuevaPublicacion($recurso['tipo']); ?>"
+                                            data-descripcion="<?php echo escaparNuevaPublicacion($recurso['descripcion_modelo'] ?? ''); ?>"
                                             <?php echo $idRecurso === (int)$recurso['id_recurso'] ? 'selected' : ''; ?>
                                         >
-                                            <?php echo escaparNuevaPublicacion($recurso['titulo'] ?: $recurso['url']); ?>
+                                            <?php echo escaparNuevaPublicacion($etiquetaRecurso); ?>
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
+                                <small>
+                                    Los modelos 3D disponibles fueron revisados
+                                    por administración. Su procedencia y licencia
+                                    se mostrarán al lector.
+                                </small>
                             </label>
                             <div class="bloque-controles">
                                 <button type="button" class="boton boton-secundario mover-arriba">Subir</button>
@@ -732,6 +823,7 @@ $enlacePanel = $esAdministrador
                     <option value="enlace">Enlace</option>
                     <option value="imagen">Imagen</option>
                     <option value="pdf">PDF</option>
+                    <option value="modelo_3d">Modelo anatómico 3D</option>
                 </select>
             </label>
             <label class="campo-contenido">Texto o URL
@@ -741,8 +833,25 @@ $enlacePanel = $esAdministrador
                 <select name="bloques[__I__][recurso_id]">
                     <option value="">Selecciona un recurso</option>
                     <?php foreach ($recursos as $recurso): ?>
-                        <option value="<?php echo (int)$recurso['id_recurso']; ?>" data-tipo="<?php echo escaparNuevaPublicacion($recurso['tipo']); ?>">
-                            <?php echo escaparNuevaPublicacion($recurso['titulo'] ?: $recurso['url']); ?>
+                        <?php
+                        $etiquetaRecurso = $recurso['titulo']
+                            ?: $recurso['url'];
+
+                        if ($recurso['tipo'] === 'modelo_3d') {
+                            $etiquetaRecurso .= ' — '
+                                . ucfirst($recurso['organo'])
+                                . ' — '
+                                . $recurso['autor_atribucion']
+                                . ' — '
+                                . $recurso['licencia'];
+                        }
+                        ?>
+                        <option
+                            value="<?php echo (int)$recurso['id_recurso']; ?>"
+                            data-tipo="<?php echo escaparNuevaPublicacion($recurso['tipo']); ?>"
+                            data-descripcion="<?php echo escaparNuevaPublicacion($recurso['descripcion_modelo'] ?? ''); ?>"
+                        >
+                            <?php echo escaparNuevaPublicacion($etiquetaRecurso); ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
@@ -765,19 +874,33 @@ $enlacePanel = $esAdministrador
 
         function actualizarBloque(bloque) {
             const tipo = bloque.querySelector('.tipo-bloque').value;
-            const esRecurso = tipo === 'imagen' || tipo === 'pdf';
+            const esRecurso = ['imagen', 'pdf', 'modelo_3d'].includes(tipo);
             bloque.querySelector('.campo-recurso').hidden = !esRecurso;
             bloque.querySelector('.campo-contenido').hidden = esRecurso;
 
             const opciones = bloque.querySelectorAll('.campo-recurso option[data-tipo]');
+            const selectorRecurso = bloque.querySelector('.campo-recurso select');
+
             opciones.forEach((opcion) => {
                 opcion.hidden = esRecurso && opcion.dataset.tipo !== tipo;
             });
+
+            if (
+                esRecurso
+                && selectorRecurso.selectedOptions.length > 0
+                && selectorRecurso.selectedOptions[0].dataset.tipo !== tipo
+            ) {
+                selectorRecurso.value = '';
+            }
         }
 
         function actualizarVista() {
             vista.replaceChildren();
-            const nombre = selectorPlantilla.selectedOptions[0]?.dataset.plantilla || 'clasica';
+
+            const nombre =
+                selectorPlantilla.selectedOptions[0]?.dataset.plantilla
+                || 'clasica';
+
             vista.className = 'vista-previa plantilla-' + nombre;
 
             lista.querySelectorAll('.bloque-editor').forEach((bloque) => {
@@ -785,18 +908,41 @@ $enlacePanel = $esAdministrador
                 const campoTexto = bloque.querySelector('textarea');
                 const texto = campoTexto ? campoTexto.value : '';
                 const elemento = document.createElement(
-                    tipo === 'titulo' ? 'h3' :
-                    tipo === 'cita' ? 'blockquote' : 'p'
+                    tipo === 'titulo'
+                        ? 'h3'
+                        : tipo === 'cita'
+                            ? 'blockquote'
+                            : 'p'
                 );
 
-                if (tipo === 'imagen' || tipo === 'pdf') {
-                    const recurso = bloque.querySelector('.campo-recurso select');
+                if (['imagen', 'pdf', 'modelo_3d'].includes(tipo)) {
+                    const recurso = bloque.querySelector(
+                        '.campo-recurso select'
+                    );
                     const opcion = recurso.selectedOptions[0];
-                    elemento.textContent = opcion && opcion.value
-                        ? (tipo === 'pdf' ? 'PDF: ' : 'Imagen: ') + opcion.textContent
-                        : 'Selecciona un recurso aprobado.';
-                } else if (tipo === 'enlace' && texto) {
-                    elemento.textContent = texto;
+
+                    if (opcion && opcion.value) {
+                        if (tipo === 'modelo_3d') {
+                            const descripcion =
+                                opcion.dataset.descripcion || '';
+
+                            elemento.textContent =
+                                'Modelo 3D: '
+                                + opcion.textContent.trim()
+                                + (
+                                    descripcion
+                                        ? '. Descripción: ' + descripcion
+                                        : ''
+                                );
+                        } else {
+                            elemento.textContent =
+                                (tipo === 'pdf' ? 'PDF: ' : 'Imagen: ')
+                                + opcion.textContent.trim();
+                        }
+                    } else {
+                        elemento.textContent =
+                            'Selecciona un recurso aprobado.';
+                    }
                 } else {
                     elemento.textContent = texto;
                 }
@@ -807,33 +953,56 @@ $enlacePanel = $esAdministrador
 
         lista.addEventListener('change', (evento) => {
             const bloque = evento.target.closest('.bloque-editor');
-            if (bloque) actualizarBloque(bloque);
+
+            if (bloque) {
+                actualizarBloque(bloque);
+            }
+
             actualizarVista();
         });
+
         lista.addEventListener('input', actualizarVista);
+
         lista.addEventListener('click', (evento) => {
             const bloque = evento.target.closest('.bloque-editor');
-            if (!bloque) return;
+
+            if (!bloque) {
+                return;
+            }
 
             if (evento.target.matches('.quitar-bloque')) {
                 bloque.remove();
-            } else if (evento.target.matches('.mover-arriba') && bloque.previousElementSibling) {
+            } else if (
+                evento.target.matches('.mover-arriba')
+                && bloque.previousElementSibling
+            ) {
                 lista.insertBefore(bloque, bloque.previousElementSibling);
-            } else if (evento.target.matches('.mover-abajo') && bloque.nextElementSibling) {
+            } else if (
+                evento.target.matches('.mover-abajo')
+                && bloque.nextElementSibling
+            ) {
                 lista.insertBefore(bloque.nextElementSibling, bloque);
             }
 
             actualizarVista();
         });
 
-        document.getElementById('agregar-bloque').addEventListener('click', () => {
-            const html = plantilla.innerHTML.replaceAll('__I__', String(siguiente++));
-            lista.insertAdjacentHTML('beforeend', html);
-            actualizarBloque(lista.lastElementChild);
-            actualizarVista();
-        });
+        document.getElementById('agregar-bloque').addEventListener(
+            'click',
+            () => {
+                const html = plantilla.innerHTML.replaceAll(
+                    '__I__',
+                    String(siguiente++)
+                );
+
+                lista.insertAdjacentHTML('beforeend', html);
+                actualizarBloque(lista.lastElementChild);
+                actualizarVista();
+            }
+        );
 
         selectorPlantilla.addEventListener('change', actualizarVista);
+
         lista.querySelectorAll('.bloque-editor').forEach(actualizarBloque);
         actualizarVista();
     })();

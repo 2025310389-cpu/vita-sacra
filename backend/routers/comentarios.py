@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from database import get_db
 from security.auth import obtener_usuario_actual, verificar_roles
+from routers.moderacion_texto import evaluar_texto
 
 
 router = APIRouter(
@@ -142,11 +143,11 @@ def _normalizar_imagen(contenido: bytes) -> tuple[bytes, str, str]:
         UnidentifiedImageError,
         OSError,
         ValueError
-    ) as error:
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="El archivo no contiene una imagen válida"
-        ) from error
+        )
 
 
 def _url_catalogo_valida(url: str | None) -> bool:
@@ -249,11 +250,11 @@ def consultar_catalogo_comentarios(
 
         return catalogo
 
-    except SQLAlchemyError as error:
+    except SQLAlchemyError:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al consultar el catálogo de comentarios"
-        ) from error
+        )
 
 
 @router.get("/publicacion/{id_blog}")
@@ -341,11 +342,11 @@ def consultar_comentarios(
 
     except HTTPException:
         raise
-    except SQLAlchemyError as error:
+    except SQLAlchemyError:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al consultar los comentarios"
-        ) from error
+        )
 
 
 @router.post("/registrar", status_code=status.HTTP_201_CREATED)
@@ -370,6 +371,36 @@ def registrar_comentario(
             datos.com_padre_id
         )
 
+        try:
+            evaluacion = evaluar_texto(db, contenido)
+
+            estatus = (
+                1
+                if evaluacion.decision in ("aceptado", "censurado")
+                else 2
+            )
+
+            contenido_moderado = (
+                evaluacion.texto_tratado
+                if evaluacion.decision == "censurado"
+                else contenido
+            )
+
+            resultado_moderacion = evaluacion.resultado
+            detalle_moderacion = evaluacion.motivo
+
+        except Exception as error:
+            logger.exception(
+                "No fue posible evaluar el texto del comentario"
+            )
+
+            estatus = 2
+            contenido_moderado = contenido
+            resultado_moderacion = "marcado"
+            detalle_moderacion = (
+                f"Error durante la evaluación automática: {str(error)}"
+            )
+
         resultado = db.execute(
             text("""
                 insert into comentarios (
@@ -381,43 +412,73 @@ def registrar_comentario(
                 )
                 values (
                     :comentario,
-                    1,
+                    :estatus,
                     :usr_id,
                     :blog_id,
                     :com_padre_id
                 )
             """),
             {
-                "comentario": contenido,
+                "comentario": contenido_moderado,
+                "estatus": estatus,
                 "usr_id": usuario["id_usr"],
                 "blog_id": datos.blog_id,
                 "com_padre_id": datos.com_padre_id
             }
         )
 
+        id_comentario = resultado.lastrowid
+
+        db.execute(
+            text("""
+                insert into evaluaciones_moderacion (
+                    com_id,
+                    version_id,
+                    resultado,
+                    detalle
+                )
+                values (
+                    :com_id,
+                    null,
+                    :resultado,
+                    :detalle
+                )
+            """),
+            {
+                "com_id": id_comentario,
+                "resultado": resultado_moderacion,
+                "detalle": detalle_moderacion
+            }
+        )
+
         db.commit()
 
         return {
-            "mensaje": "Comentario registrado correctamente",
-            "id_com": resultado.lastrowid,
-            "blog_id": datos.blog_id
+            "mensaje": (
+                "Comentario registrado correctamente"
+                if estatus == 1
+                else "Comentario recibido y pendiente de revisión"
+            ),
+            "id_com": id_comentario,
+            "blog_id": datos.blog_id,
+            "estatus": estatus
         }
 
     except HTTPException:
         db.rollback()
         raise
-    except IntegrityError as error:
+    except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="No fue posible registrar el comentario"
-        ) from error
-    except SQLAlchemyError as error:
+        )
+    except SQLAlchemyError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al registrar el comentario"
-        ) from error
+        )
 
 
 @router.post(
@@ -477,6 +538,36 @@ async def registrar_comentario_multimedia(
         _validar_publicacion(db, blog_id)
         _validar_comentario_padre(db, blog_id, com_padre_id)
 
+        try:
+            evaluacion = evaluar_texto(db, contenido)
+
+            estatus = (
+                1
+                if evaluacion.decision in ("aceptado", "censurado")
+                else 2
+            )
+
+            contenido_moderado = (
+                evaluacion.texto_tratado
+                if evaluacion.decision == "censurado"
+                else contenido
+            )
+
+            resultado_moderacion = evaluacion.resultado
+            detalle_moderacion = evaluacion.motivo
+
+        except Exception as error:
+            logger.exception(
+                "No fue posible evaluar el texto del comentario multimedia"
+            )
+
+            estatus = 2
+            contenido_moderado = contenido
+            resultado_moderacion = "marcado"
+            detalle_moderacion = (
+                f"Error durante la evaluación automática: {str(error)}"
+            )
+
         recurso_catalogo = None
 
         if recurso_catalogo_id is not None:
@@ -532,7 +623,7 @@ async def registrar_comentario_multimedia(
             try:
                 ruta_temporal.write_bytes(contenido_archivo)
                 ruta_temporal.replace(ruta_final)
-            except OSError as error:
+            except OSError:
                 ruta_temporal.unlink(missing_ok=True)
                 logger.exception(
                     "No se pudo guardar la imagen del comentario"
@@ -540,7 +631,10 @@ async def registrar_comentario_multimedia(
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="No fue posible guardar la imagen"
-                ) from error
+                )
+
+        if nombre_archivo is not None:
+            estatus = 2
 
         resultado_comentario = db.execute(
             text("""
@@ -553,14 +647,15 @@ async def registrar_comentario_multimedia(
                 )
                 values (
                     :comentario,
-                    1,
+                    :estatus,
                     :usr_id,
                     :blog_id,
                     :com_padre_id
                 )
             """),
             {
-                "comentario": contenido,
+                "comentario": contenido_moderado,
+                "estatus": estatus,
                 "usr_id": usuario["id_usr"],
                 "blog_id": blog_id,
                 "com_padre_id": com_padre_id
@@ -568,6 +663,28 @@ async def registrar_comentario_multimedia(
         )
 
         id_comentario = resultado_comentario.lastrowid
+
+        db.execute(
+            text("""
+                insert into evaluaciones_moderacion (
+                    com_id,
+                    version_id,
+                    resultado,
+                    detalle
+                )
+                values (
+                    :com_id,
+                    null,
+                    :resultado,
+                    :detalle
+                )
+            """),
+            {
+                "com_id": id_comentario,
+                "resultado": resultado_moderacion,
+                "detalle": detalle_moderacion
+            }
+        )
 
         if recurso_catalogo is not None:
             db.execute(
@@ -644,11 +761,16 @@ async def registrar_comentario_multimedia(
         return {
             "mensaje": (
                 "Comentario registrado. La imagen quedó pendiente de revisión."
-                if id_imagen is not None
-                else "Comentario registrado correctamente"
+                if id_imagen is not None and estatus == 1
+                else (
+                    "Comentario recibido y pendiente de revisión"
+                    if estatus == 2
+                    else "Comentario registrado correctamente"
+                )
             ),
             "id_com": id_comentario,
             "blog_id": blog_id,
+            "estatus": estatus,
             "estatus_imagen": (
                 "pendiente" if id_imagen is not None else None
             ),
@@ -665,7 +787,7 @@ async def registrar_comentario_multimedia(
             ruta_final.unlink(missing_ok=True)
 
         raise
-    except IntegrityError as error:
+    except IntegrityError:
         db.rollback()
 
         if ruta_temporal is not None:
@@ -676,8 +798,8 @@ async def registrar_comentario_multimedia(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="No fue posible registrar el comentario multimedia"
-        ) from error
-    except SQLAlchemyError as error:
+        )
+    except SQLAlchemyError:
         db.rollback()
 
         if ruta_temporal is not None:
@@ -691,7 +813,7 @@ async def registrar_comentario_multimedia(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al registrar el comentario multimedia"
-        ) from error
+        )
 
 
 @router.get("/recursos/{recurso_id}/archivo")
@@ -748,11 +870,11 @@ def consultar_archivo_comentario(
 
     except HTTPException:
         raise
-    except SQLAlchemyError as error:
+    except SQLAlchemyError:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al consultar la imagen"
-        ) from error
+        )
 
 
 @router.put("/{id_com}")
@@ -813,12 +935,12 @@ def actualizar_comentario(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError as error:
+    except SQLAlchemyError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al actualizar el comentario"
-        ) from error
+        )
 
 
 @router.delete("/{id_com}")
@@ -867,12 +989,12 @@ def eliminar_comentario(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError as error:
+    except SQLAlchemyError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al eliminar el comentario"
-        ) from error
+        )
 
 
 @router.patch("/{id_com}/moderar")
@@ -917,9 +1039,9 @@ def moderar_comentario(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError as error:
+    except SQLAlchemyError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error al moderar el comentario"
-        ) from error
+        )

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import 'aviso_privacidad_view.dart';
 import 'verificar_correo_view.dart';
 
 class RegistroView extends StatefulWidget {
@@ -27,6 +28,7 @@ class _RegistroViewState extends State<RegistroView> {
   bool _mostrarConfirmacion = false;
   bool _cargando = false;
   bool _registroCompletado = false;
+  bool _aceptaPrivacidad = false;
 
   final List<String> _mensajesRegistro = [
     'El conocimiento es el primer paso hacia el bienestar.',
@@ -118,6 +120,15 @@ class _RegistroViewState extends State<RegistroView> {
         .showSnackBar(SnackBar(content: Text(mensaje)));
   }
 
+  Future<void> _abrirAvisoPrivacidad() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute<void>(
+        builder: (context) => const AvisoPrivacidadView(),
+      ),
+    );
+  }
+
   Future<void> _abrirVerificacion() async {
     final String? mensaje = await Navigator.push<String>(
       context,
@@ -141,6 +152,13 @@ class _RegistroViewState extends State<RegistroView> {
       return;
     }
 
+    if (!_aceptaPrivacidad) {
+      _mostrarMensaje(
+        'Debes leer y aceptar el Aviso de Privacidad para crear tu cuenta.',
+      );
+      return;
+    }
+
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
@@ -156,6 +174,7 @@ class _RegistroViewState extends State<RegistroView> {
         nombre: _nombreController.text.trim(),
         correo: _correoController.text.trim(),
         contrasena: _contrasenaController.text,
+        aceptaPrivacidad: _aceptaPrivacidad,
       );
 
       if (!mounted) {
@@ -467,7 +486,36 @@ class _RegistroViewState extends State<RegistroView> {
                                   ),
                                   validator: _validarConfirmacion,
                                 ),
-                                const SizedBox(height: 25),
+                                const SizedBox(height: 12),
+                                CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  value: _aceptaPrivacidad,
+                                  controlAffinity:
+                                      ListTileControlAffinity.leading,
+                                  onChanged: _cargando
+                                      ? null
+                                      : (bool? valor) {
+                                          setState(() {
+                                            _aceptaPrivacidad = valor ?? false;
+                                          });
+                                        },
+                                  title: const Text(
+                                    'He leído y acepto el Aviso de Privacidad, '
+                                    'versión 1.0.',
+                                  ),
+                                ),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton(
+                                    onPressed: _cargando
+                                        ? null
+                                        : _abrirAvisoPrivacidad,
+                                    child: const Text(
+                                      'Leer Aviso de Privacidad',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
                                 SizedBox(
                                   height: 52,
                                   child: ElevatedButton(

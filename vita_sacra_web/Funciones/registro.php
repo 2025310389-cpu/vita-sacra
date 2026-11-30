@@ -10,6 +10,8 @@ if (isset($_SESSION['id_usr'])) {
     exit;
 }
 
+const VERSION_AVISO_PRIVACIDAD = '1.0';
+
 function escaparRegistro($valor): string
 {
     return htmlspecialchars(
@@ -29,6 +31,8 @@ function campoPostRegistro(string $nombre): string
 $mensaje = '';
 $nombre = '';
 $correo = '';
+$aceptaPrivacidad = false;
+$transaccionIniciada = false;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verificarCSRF($_POST['csrf_token'] ?? '')) {
@@ -38,6 +42,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $correo = strtolower(trim(campoPostRegistro('correo')));
         $contrasena = campoPostRegistro('contrasena');
         $confirmar = campoPostRegistro('confirmar');
+        $aceptaPrivacidad =
+            campoPostRegistro('acepta_privacidad') === '1';
 
         if (
             $nombre === '' ||
@@ -46,6 +52,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $confirmar === ''
         ) {
             $mensaje = 'Completa todos los campos.';
+        } elseif (!$aceptaPrivacidad) {
+            $mensaje =
+                'Debes leer y aceptar el Aviso de Privacidad para crear tu cuenta.';
         } elseif (
             mb_strlen($nombre, 'UTF-8') < 3 ||
             mb_strlen($nombre, 'UTF-8') > 100
@@ -116,6 +125,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         } else {
                             $idRol = (int)$filaRol['id_rol'];
 
+                            $mysqli->begin_transaction();
+                            $transaccionIniciada = true;
+
                             $insertar = $mysqli->prepare(
                                 "INSERT INTO usuario (
                                     nom_usr,
@@ -139,6 +151,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $insertar->execute();
                             $insertar->close();
 
+                            $idUsuario = (int)$mysqli->insert_id;
+                            $versionAviso = VERSION_AVISO_PRIVACIDAD;
+                            $canal = 'web';
+
+                            $insertarConsentimiento = $mysqli->prepare(
+                                "INSERT INTO consentimientos_privacidad (
+                                    usr_id,
+                                    version_aviso,
+                                    canal
+                                )
+                                VALUES (?, ?, ?)"
+                            );
+
+                            $insertarConsentimiento->bind_param(
+                                'iss',
+                                $idUsuario,
+                                $versionAviso,
+                                $canal
+                            );
+
+                            $insertarConsentimiento->execute();
+                            $insertarConsentimiento->close();
+
+                            $mysqli->commit();
+                            $transaccionIniciada = false;
+
                             header(
                                 'Location: ' .
                                 RUTA_WEB .
@@ -151,6 +189,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 }
             } catch (mysqli_sql_exception $error) {
+                if ($transaccionIniciada) {
+                    $mysqli->rollback();
+                    $transaccionIniciada = false;
+                }
+
                 if ((int)$error->getCode() === 1062) {
                     $mensaje =
                         'No fue posible completar el registro. Verifica los datos o utiliza otro correo.';
@@ -177,7 +220,10 @@ $csrf = generarCSRF();
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Registro | Vita Sacra</title>
-    <link rel="stylesheet" href="<?php echo RUTA_WEB; ?>/Recursos/Estilos/styles.css">
+    <link
+        rel="stylesheet"
+        href="<?php echo escaparRegistro(RUTA_WEB); ?>/Recursos/Estilos/styles.css"
+    >
 </head>
 <body>
     <main class="contenedor">
@@ -192,7 +238,7 @@ $csrf = generarCSRF();
 
         <form
             method="POST"
-            action="<?php echo RUTA_WEB; ?>/Funciones/registro.php"
+            action="<?php echo escaparRegistro(RUTA_WEB); ?>/Funciones/registro.php"
             id="formularioRegistro"
             novalidate
         >
@@ -238,7 +284,9 @@ $csrf = generarCSRF();
                 required
                 aria-describedby="ayudaContrasena"
             >
-            <small id="ayudaContrasena">Debe tener entre 8 y 128 caracteres.</small>
+            <small id="ayudaContrasena">
+                Debe tener entre 8 y 128 caracteres.
+            </small>
 
             <label for="confirmar">Confirmar contraseña</label>
             <input
@@ -251,6 +299,28 @@ $csrf = generarCSRF();
                 required
             >
 
+            <div>
+                <input
+                    type="checkbox"
+                    id="aceptaPrivacidad"
+                    name="acepta_privacidad"
+                    value="1"
+                    required
+                    <?php echo $aceptaPrivacidad ? 'checked' : ''; ?>
+                    aria-describedby="ayudaPrivacidad"
+                >
+                <label for="aceptaPrivacidad">
+                    He leído y acepto el Aviso de Privacidad, versión 1.0.
+                </label>
+            </div>
+            <p id="ayudaPrivacidad">
+                <a
+                    href="<?php echo escaparRegistro(RUTA_WEB); ?>/Funciones/aviso_privacidad.php"
+                >
+                    Leer Aviso de Privacidad
+                </a>
+            </p>
+
             <button type="submit">Registrarme</button>
         </form>
 
@@ -262,7 +332,7 @@ $csrf = generarCSRF();
 
         <div class="enlace">
             ¿Ya tienes una cuenta?
-            <a href="<?php echo RUTA_WEB; ?>/Funciones/login.php">
+            <a href="<?php echo escaparRegistro(RUTA_WEB); ?>/Funciones/login.php">
                 Iniciar sesión
             </a>
         </div>
@@ -274,6 +344,8 @@ $csrf = generarCSRF();
         const campoCorreo = document.getElementById('correo');
         const campoContrasena = document.getElementById('contrasena');
         const campoConfirmar = document.getElementById('confirmar');
+        const campoAceptaPrivacidad =
+            document.getElementById('aceptaPrivacidad');
 
         formulario.addEventListener('input', function(evento) {
             if (evento.target instanceof HTMLInputElement) {
@@ -286,7 +358,8 @@ $csrf = generarCSRF();
                 campoNombre,
                 campoCorreo,
                 campoContrasena,
-                campoConfirmar
+                campoConfirmar,
+                campoAceptaPrivacidad
             ];
 
             campos.forEach(function(campo) {
@@ -328,6 +401,12 @@ $csrf = generarCSRF();
             } else if (campoContrasena.value !== campoConfirmar.value) {
                 campoConfirmar.setCustomValidity(
                     'Las contraseñas no coinciden.'
+                );
+            }
+
+            if (!campoAceptaPrivacidad.checked) {
+                campoAceptaPrivacidad.setCustomValidity(
+                    'Debes aceptar el Aviso de Privacidad para registrarte.'
                 );
             }
 

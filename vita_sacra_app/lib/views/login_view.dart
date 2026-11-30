@@ -9,6 +9,7 @@ import '../services/api_service.dart';
 import '../services/auth_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/biometric_service.dart';
+import '../services/comandos_voz.dart';
 import '../services/seguimiento_ocular_service.dart';
 import '../services/lectura_voz_service.dart';
 import 'home_view.dart';
@@ -25,7 +26,11 @@ class LoginView extends StatefulWidget {
 class _LoginViewState extends State<LoginView> {
   final TextEditingController _correoController = TextEditingController();
   final TextEditingController _contrasenaController = TextEditingController();
+  final FocusNode _correoFocusNode = FocusNode();
   final FocusNode _contrasenaFocusNode = FocusNode();
+  final FocusNode _recuperacionFocusNode = FocusNode();
+  final FocusNode _entrarFocusNode = FocusNode();
+  final FocusNode _registroFocusNode = FocusNode();
 
   final AuthService _authService = AuthService();
 
@@ -35,7 +40,11 @@ class _LoginViewState extends State<LoginView> {
   bool _permitirContrasena = false;
   bool _mostrandoOpciones = false;
   bool _seguimientoOcular = false;
+  bool _objetivoGestualSeleccionado = false;
   bool _dictadoActivo = false;
+  bool _deteniendoDictado = false;
+  bool _modoDictadoContenido = false;
+  String _estadoDictado = 'Micrófono detenido.';
   final SpeechToText _speechToText = SpeechToText();
 
   String? _mensajeErrorGeneral;
@@ -299,56 +308,191 @@ class _LoginViewState extends State<LoginView> {
 
   Future<void> _alternarDictado() async {
     if (_dictadoActivo) {
+      _deteniendoDictado = true;
       await _speechToText.stop();
       if (!mounted) return;
-      setState(() => _dictadoActivo = false);
+      setState(() {
+        _dictadoActivo = false;
+        _modoDictadoContenido = false;
+        _estadoDictado = 'Micrófono detenido.';
+      });
+      _deteniendoDictado = false;
+      return;
+    }
+    if (VitaSacraApp.of(context)?.comandosVozHabilitados != true) {
+      _mostrarErrorGeneral(
+        'Activa primero los comandos de voz en Configuración.',
+      );
       return;
     }
 
     final bool disponible = await _speechToText.initialize(
       onError: (error) {
-        if (mounted) {
-          setState(() => _dictadoActivo = false);
-        }
-      },
-    );
-    if (!disponible || !mounted) {
-      _mostrarErrorGeneral(
-        'El dictado por voz no está disponible en este dispositivo.',
-      );
-      return;
-    }
-
-    await _speechToText.listen(
-      listenOptions: SpeechListenOptions(
-        cancelOnError: true,
-        partialResults: true,
-        localeId: 'es_MX',
-      ),
-      onResult: (resultado) {
         if (!mounted) return;
         setState(() {
-          if (_contrasenaFocusNode.hasFocus) {
-            _contrasenaController.text = resultado.recognizedWords;
-          } else {
-            _correoController.text = resultado.recognizedWords;
+          _dictadoActivo = false;
+          _modoDictadoContenido = false;
+          _estadoDictado = 'Error de reconocimiento: ${error.errorMsg}';
+        });
+      },
+      onStatus: (status) {
+        if (!mounted || status == 'listening') return;
+        if (_dictadoActivo && !_deteniendoDictado) {
+          setState(
+            () => _estadoDictado = 'Escucha activa; reanudando reconocimiento…',
+          );
+          Future<void>.delayed(
+            const Duration(milliseconds: 250),
+            _reanudarEscuchaDictado,
+          );
+          return;
+        }
+        setState(() {
+          _dictadoActivo = false;
+          _modoDictadoContenido = false;
+          if (status == 'done' || status == 'notListening') {
+            _estadoDictado =
+                'Escucha detenida. Toca el micrófono para reanudar.';
           }
         });
       },
     );
-    setState(() => _dictadoActivo = true);
+    if (!disponible || !mounted) {
+      _mostrarErrorGeneral(
+        'El reconocimiento de voz no está disponible en este dispositivo.',
+      );
+      return;
+    }
+
+    _escucharDictado();
+    if (!mounted) return;
+    setState(() {
+      _dictadoActivo = true;
+      _modoDictadoContenido = false;
+      _estadoDictado = 'Escuchando comandos. Di “correo”, “contraseña”, “dictar” o “cancelar”.';
+    });
+  }
+
+  void _escucharDictado() {
+    _speechToText.listen(
+      listenOptions: SpeechListenOptions(
+        cancelOnError: true,
+        partialResults: true,
+        localeId: 'es_MX',
+        listenFor: const Duration(minutes: 2),
+        pauseFor: const Duration(seconds: 8),
+      ),
+      onResult: (resultado) {
+        if (mounted && resultado.finalResult) {
+          _procesarComandoDictado(resultado.recognizedWords);
+        }
+      },
+    );
+  }
+
+  void _reanudarEscuchaDictado() {
+    if (!mounted || !_dictadoActivo || _deteniendoDictado) return;
+    _escucharDictado();
+  }
+
+  Future<void> _detenerDictado() async {
+    _deteniendoDictado = true;
+    await _speechToText.stop();
+    if (!mounted) return;
+    setState(() {
+      _dictadoActivo = false;
+      _modoDictadoContenido = false;
+      _estadoDictado = 'Micrófono detenido.';
+    });
+    _deteniendoDictado = false;
+  }
+
+  void _procesarComandoDictado(String frase) {
+    final comando = AnalizadorComandosVoz.analizar(frase);
+    if (comando.tipo == TipoComandoVoz.detener ||
+        comando.tipo == TipoComandoVoz.cancelar) {
+      _detenerDictado();
+      setState(() {
+        _dictadoActivo = false;
+        _modoDictadoContenido = false;
+        _estadoDictado = 'Dictado y micrófono detenidos.';
+      });
+      return;
+    }
+    if (comando.tipo == TipoComandoVoz.seleccionarCampo) {
+      _modoDictadoContenido = false;
+      if (comando.destino == 'correo') {
+        _correoFocusNode.requestFocus();
+      } else if (comando.destino == 'contrasena' &&
+          (!_biometriaDisponible || _permitirContrasena)) {
+        _contrasenaFocusNode.requestFocus();
+      } else {
+        _mostrarErrorGeneral('Ese campo no está disponible en este momento.');
+        return;
+      }
+      setState(() {
+        _estadoDictado =
+            'Campo ${comando.destino} seleccionado. Di “dictar” para empezar.';
+      });
+      return;
+    }
+    if (comando.tipo == TipoComandoVoz.iniciarDictado) {
+      if (!_correoFocusNode.hasFocus && !_contrasenaFocusNode.hasFocus) {
+        _mostrarErrorGeneral(
+          'Selecciona el campo “correo” o “contraseña” antes de dictar.',
+        );
+        return;
+      }
+      setState(() {
+        _modoDictadoContenido = true;
+        _estadoDictado = 'Dictando en el campo seleccionado. Di “detener dictado” para terminar.';
+      });
+      return;
+    }
+    if (comando.tipo == TipoComandoVoz.seleccionarApartado) {
+      _mostrarErrorGeneral(
+        'Inicia sesión para abrir el apartado ${comando.destino}.',
+      );
+      return;
+    }
+    if (_modoDictadoContenido && frase.trim().isNotEmpty) {
+      final controller = _contrasenaFocusNode.hasFocus
+          ? _contrasenaController
+          : _correoController;
+      final selection = controller.selection;
+      final start = selection.isValid
+          ? selection.start
+          : controller.text.length;
+      final end = selection.isValid ? selection.end : controller.text.length;
+      final text = frase.trim();
+      final inserted = controller.text.replaceRange(start, end, text);
+      controller.value = TextEditingValue(
+        text: inserted,
+        selection: TextSelection.collapsed(offset: start + text.length),
+      );
+      setState(
+        () => _estadoDictado = 'Texto dictado. Revisa antes de continuar.',
+      );
+      return;
+    }
+    setState(() => _estadoDictado = 'Comando no reconocido.');
   }
 
   void _actualizarEstadoOcular() {
     if (!mounted) return;
+    final seguimiento = SeguimientoOcularService.instance;
     setState(() {
-      _seguimientoOcular = SeguimientoOcularService.instance.activo;
+      _seguimientoOcular = seguimiento.activo;
+      if (!seguimiento.activo || !seguimiento.calibrado) {
+        _objetivoGestualSeleccionado = false;
+      }
     });
   }
 
-  Future<void> _alternarSeguimientoOcular() async {
-    if (_seguimientoOcular) {
-      await SeguimientoOcularService.instance.detener();
+  Future<void> _activarSeguimientoOcular() async {
+    final seguimiento = SeguimientoOcularService.instance;
+    if (seguimiento.activo || seguimiento.pausado) {
+      await seguimiento.detener();
       if (!mounted) return;
       setState(() => _seguimientoOcular = false);
       return;
@@ -358,11 +502,13 @@ class _LoginViewState extends State<LoginView> {
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Consentimiento de seguimiento ocular'),
+        title: const Text('Consentimiento para cámara y gestos'),
         content: const Text(
-          'La cámara solo se usa en este dispositivo para detectar el rostro '
-          'y parpadeos. No se guardan ni transmiten fotos, vídeos ni datos '
-          'faciales. Se puede detener en cualquier momento.',
+          'La cámara frontal se usa solo en este dispositivo para estimar la '
+          'posición del rostro, los parpadeos y movimientos de cabeza. Las '
+          'imágenes y estimaciones son temporales: no se guardan ni transmiten. '
+          'Es una aproximación de cámara, no un control ocular preciso ni una '
+          'herramienta clínica. Puedes pausarla o desactivarla cuando quieras.',
         ),
         actions: [
           TextButton(
@@ -379,16 +525,116 @@ class _LoginViewState extends State<LoginView> {
 
     if (aceptado != true || !mounted) return;
 
-    SeguimientoOcularService.instance.onDoubleBlink = () {
-      FocusScope.of(context).nextFocus();
+    seguimiento.onDoubleBlink = () {
+      if (!mounted) return;
+      setState(() => _objetivoGestualSeleccionado = true);
     };
-    final bool activo = await SeguimientoOcularService.instance.activar();
+    seguimiento.onNodConfirm = _confirmarObjetivoGestual;
+    seguimiento.onShakeCancel = _cancelarObjetivoGestual;
+    seguimiento.onTargetMove = (direccion) {
+      if (!mounted) return;
+      setState(() => _objetivoGestualSeleccionado = false);
+      final scope = FocusScope.of(context);
+      if (direccion == DireccionObjetivo.derecha ||
+          direccion == DireccionObjetivo.abajo) {
+        scope.nextFocus();
+      } else {
+        scope.previousFocus();
+      }
+    };
+    final bool activo = await seguimiento.activar();
     if (!mounted) return;
     setState(() => _seguimientoOcular = activo);
   }
 
+  Future<void> _establecerPreferenciaGestos(bool habilitados) async {
+    await VitaSacraApp.of(context)?.cambiarGestosHabilitados(habilitados);
+    if (!habilitados) await SeguimientoOcularService.instance.detener();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _establecerPreferenciaVoz(bool habilitada) async {
+    await VitaSacraApp.of(context)?.cambiarComandosVoz(habilitada);
+    if (!habilitada && _dictadoActivo) {
+      _deteniendoDictado = true;
+      await _speechToText.stop();
+      if (mounted) {
+        setState(() {
+          _dictadoActivo = false;
+          _modoDictadoContenido = false;
+          _estadoDictado = 'Comandos de voz desactivados.';
+        });
+      }
+      _deteniendoDictado = false;
+    }
+  }
+
+  void _confirmarObjetivoGestual() {
+    if (!mounted || !_objetivoGestualSeleccionado) return;
+    setState(() => _objetivoGestualSeleccionado = false);
+    if (_correoFocusNode.hasFocus) {
+      _contrasenaFocusNode.requestFocus();
+    } else if (_contrasenaFocusNode.hasFocus || _entrarFocusNode.hasFocus) {
+      _iniciarSesion();
+    } else if (_recuperacionFocusNode.hasFocus) {
+      _abrirRecuperacion();
+    } else if (_registroFocusNode.hasFocus) {
+      _abrirRegistro();
+    }
+  }
+
+  Future<void> _cancelarObjetivoGestual() async {
+    if (!mounted) return;
+    setState(() => _objetivoGestualSeleccionado = false);
+    final hayDatos =
+        _correoController.text.isNotEmpty ||
+        _contrasenaController.text.isNotEmpty;
+    if (!hayDatos) {
+      FocusScope.of(context).unfocus();
+      return;
+    }
+    final confirmar = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('¿Descartar los datos del formulario?'),
+        content: const Text(
+          'El gesto de negar cancela el objetivo actual. Para evitar perder '
+          'datos por error, confirma antes de borrar el correo y la contraseña '
+          'que has escrito.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Conservar datos'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Descartar y cancelar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmar != true) return;
+    _correoController.clear();
+    _contrasenaController.clear();
+    _correoFocusNode.requestFocus();
+  }
+
+  Future<void> _alternarPausaSeguimiento() async {
+    final seguimiento = SeguimientoOcularService.instance;
+    if (seguimiento.pausado) {
+      await seguimiento.reanudar();
+    } else {
+      await seguimiento.pausar();
+    }
+    if (mounted) setState(() {});
+  }
+
   Future<void> _iniciarSesion() async {
     if (_cargando) return;
+    final app = VitaSacraApp.of(context);
+    final navigator = Navigator.of(context);
 
     setState(() {
       _mensajeErrorGeneral = null;
@@ -443,8 +689,8 @@ class _LoginViewState extends State<LoginView> {
 
       if (!mounted) return;
 
-      Navigator.pushAndRemoveUntil(
-        context,
+      await app?.cambiarUsuarioPreferencias(correoText.trim().toLowerCase());
+      navigator.pushAndRemoveUntil(
         MaterialPageRoute(builder: (context) => const HomeView()),
         (route) => false,
       );
@@ -480,6 +726,8 @@ class _LoginViewState extends State<LoginView> {
 
   Future<void> _intentarAccesoBiometrico() async {
     if (_cargando) return;
+    final app = VitaSacraApp.of(context);
+    final navigator = Navigator.of(context);
 
     final String? correoGuardado = await SecureStorageService.obtenerCorreo();
 
@@ -540,8 +788,10 @@ class _LoginViewState extends State<LoginView> {
 
       if (!mounted) return;
 
-      Navigator.pushAndRemoveUntil(
-        context,
+      await app?.cambiarUsuarioPreferencias(
+        correoGuardado.trim().toLowerCase(),
+      );
+      navigator.pushAndRemoveUntil(
         MaterialPageRoute(builder: (context) => const HomeView()),
         (route) => false,
       );
@@ -713,15 +963,23 @@ class _LoginViewState extends State<LoginView> {
   @override
   void dispose() {
     _timerErrorGeneral?.cancel();
+    _deteniendoDictado = true;
     SeguimientoOcularService.instance.estado.removeListener(
       _actualizarEstadoOcular,
     );
     SeguimientoOcularService.instance.onDoubleBlink = null;
+    SeguimientoOcularService.instance.onNodConfirm = null;
+    SeguimientoOcularService.instance.onShakeCancel = null;
+    SeguimientoOcularService.instance.onTargetMove = null;
     SeguimientoOcularService.instance.detener();
     _speechToText.stop();
     _correoController.dispose();
     _contrasenaController.dispose();
+    _correoFocusNode.dispose();
     _contrasenaFocusNode.dispose();
+    _recuperacionFocusNode.dispose();
+    _entrarFocusNode.dispose();
+    _registroFocusNode.dispose();
     _authService.cerrarServicio();
     super.dispose();
   }
@@ -732,284 +990,465 @@ class _LoginViewState extends State<LoginView> {
 
     return Scaffold(
       backgroundColor: colores.surface,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 24.0,
-              vertical: 20.0,
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
-              child: AutofillGroup(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SizedBox(height: 10),
-                    Text(
-                      'Iniciar sesión',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                        color: colores.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _fraseBienvenida,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: colores.onSurfaceVariant,
-                        height: 1.3,
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Center(
-                      child: Semantics(
-                        label: 'Logotipo de Vita Sacra',
-                        image: true,
-                        child: Image.asset(
-                          'assets/images/vita_sacra_logo.png',
-                          width: 330,
-                          height: 165,
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'v1.0.0 — Arca',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13,
-                        letterSpacing: 1.1,
-                        color: colores.onSurfaceVariant.withValues(alpha: 0.8),
-                      ),
-                    ),
-                    const SizedBox(height: 28),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: colores.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: colores.outlineVariant),
-                      ),
-                      child: Column(
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Lectura en voz alta'),
-                            subtitle: const Text(
-                              'Lee controles y mensajes al activar esta opción.',
-                            ),
-                            value:
-                                VitaSacraApp.of(context)?.lecturaVoz ?? false,
-                            onChanged: (valor) async {
-                              await VitaSacraApp.of(context)
-                                  ?.cambiarLecturaVoz(valor);
-                              if (!valor) {
-                                await LecturaVozService.instance.detener();
-                              }
-                            },
-                          ),
-                          const Divider(height: 1),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Dictado por voz'),
-                            subtitle: Text(
-                              _dictadoActivo
-                                  ? 'Escuchando. Toca el campo que deseas completar.'
-                                  : 'Escribe el correo o contraseña hablando.',
-                            ),
-                            value: _dictadoActivo,
-                            onChanged: (_) => _alternarDictado(),
-                          ),
-                          const Divider(height: 1),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Seguimiento ocular'),
-                            subtitle: Text(
-                              SeguimientoOcularService.instance.estado.value,
-                            ),
-                            value: _seguimientoOcular,
-                            onChanged: (_) => _alternarSeguimientoOcular(),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    if (_mensajeErrorGeneral != null) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: colores.error, width: 1.2),
-                          boxShadow: [
-                            BoxShadow(
-                              color: colores.error.withValues(alpha: 0.08),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.error_outline,
-                              color: colores.error,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                _mensajeErrorGeneral!,
-                                style: TextStyle(
-                                  color: colores.error,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                    TextFormField(
-                      controller: _correoController,
-                      enabled: !_cargando,
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      autofillHints: const [
-                        AutofillHints.email,
-                        AutofillHints.username,
-                      ],
-                      onChanged: (_) {
-                        if (_mensajeErrorGeneral != null) {
-                          setState(() {
-                            _mensajeErrorGeneral = null;
-                          });
-                        }
-                      },
-                      decoration: const InputDecoration(
-                        labelText: 'Correo electrónico',
-                        hintText: 'correo@ejemplo.com',
-                        prefixIcon: Icon(Icons.email_outlined),
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                    TextFormField(
-                      controller: _contrasenaController,
-                      focusNode: _contrasenaFocusNode,
-                      enabled: !_cargando,
-                      readOnly: _biometriaDisponible && !_permitirContrasena,
-                      obscureText: !_mostrarContrasena,
-                      textInputAction: TextInputAction.done,
-                      autofillHints: const [AutofillHints.password],
-                      onTap: () {
-                        if (_biometriaDisponible &&
-                            !_permitirContrasena &&
-                            !_cargando) {
-                          FocusScope.of(context).unfocus();
-                          _mostrarOpcionesAcceso();
-                        }
-                      },
-                      onChanged: (_) {
-                        if (_mensajeErrorGeneral != null) {
-                          setState(() {
-                            _mensajeErrorGeneral = null;
-                          });
-                        }
-                      },
-                      onFieldSubmitted: (_) {
-                        if (!_cargando) {
-                          _iniciarSesion();
-                        }
-                      },
-                      decoration: InputDecoration(
-                        labelText: 'Contraseña',
-                        prefixIcon: const Icon(Icons.lock_outline),
-                        suffixIcon: IconButton(
-                          onPressed: _cargando
-                              ? null
-                              : () {
-                                  setState(() {
-                                    _mostrarContrasena = !_mostrarContrasena;
-                                  });
-                                },
-                          icon: Icon(
-                            _mostrarContrasena
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: _cargando ? null : _abrirRecuperacion,
-                        child: const Text('¿Olvidaste tu contraseña?'),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      height: 52,
-                      child: ElevatedButton(
-                        onPressed: _cargando ? null : _iniciarSesion,
-                        child: _cargando
-                            ? const SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Text(
-                                'Entrar',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24.0,
+                  vertical: 20.0,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 400),
+                  child: AutofillGroup(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        const SizedBox(height: 10),
                         Text(
-                          '¿No tienes una cuenta?',
+                          'Iniciar sesión',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: colores.onSurfaceVariant,
-                            fontSize: 14,
+                            fontSize: 28,
+                            fontWeight: FontWeight.bold,
+                            color: colores.primary,
                           ),
                         ),
-                        TextButton(
-                          onPressed: _cargando ? null : _abrirRegistro,
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                        const SizedBox(height: 6),
+                        Text(
+                          _fraseBienvenida,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: colores.onSurfaceVariant,
+                            height: 1.3,
                           ),
-                          child: const Text(
-                            'Regístrate',
-                            style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 24),
+                        Center(
+                          child: Semantics(
+                            label: 'Logotipo de Vita Sacra',
+                            image: true,
+                            child: Image.asset(
+                              'assets/images/vita_sacra_logo.png',
+                              width: 330,
+                              height: 165,
+                              fit: BoxFit.contain,
+                            ),
                           ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'v1.0.0 — Arca',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13,
+                            letterSpacing: 1.1,
+                            color: colores.onSurfaceVariant.withValues(
+                              alpha: 0.8,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 28),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: BoxDecoration(
+                            color: colores.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: colores.outlineVariant),
+                          ),
+                          child: Column(
+                            children: [
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('Lectura en voz alta'),
+                                subtitle: const Text(
+                                  'Lee controles y mensajes al activar esta opción.',
+                                ),
+                                value:
+                                    VitaSacraApp.of(context)?.lecturaVoz ??
+                                    false,
+                                onChanged: (valor) async {
+                                  await VitaSacraApp.of(context)
+                                      ?.cambiarLecturaVoz(valor);
+                                  if (!valor) {
+                                    await LecturaVozService.instance.detener();
+                                  }
+                                },
+                              ),
+                              const Divider(height: 1),
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('Comandos y dictado por voz'),
+                                subtitle: Text(
+                                  _dictadoActivo ? _estadoDictado : 'Preferencia guardada; el micrófono solo se inicia al tocar el botón.',
+                                ),
+                                value:
+                                    VitaSacraApp.of(context)
+                                        ?.comandosVozHabilitados ??
+                                    false,
+                                onChanged: _establecerPreferenciaVoz,
+                              ),
+                              if (VitaSacraApp.of(context)
+                                      ?.comandosVozHabilitados ==
+                                  true)
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    TextButton.icon(
+                                      onPressed: _alternarDictado,
+                                      icon: Icon(
+                                        _dictadoActivo
+                                            ? Icons.mic_off
+                                            : Icons.mic_none_outlined,
+                                      ),
+                                      label: Text(
+                                        _dictadoActivo
+                                            ? 'Detener micrófono'
+                                            : 'Iniciar comandos de voz',
+                                      ),
+                                    ),
+                                    const Padding(
+                                      padding: EdgeInsets.only(bottom: 8),
+                                      child: Text(
+                                        'Di “correo” o “contraseña”, luego “dictar”. '
+                                        'Di “detener dictado” o “cancelar” para parar. '
+                                        'La app no guarda audio; el reconocimiento usa el servicio de voz del dispositivo.',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              const Divider(height: 1),
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text(
+                                  'Habilitar controles de cámara por gesto',
+                                ),
+                                subtitle: Text(
+                                  _objetivoGestualSeleccionado
+                                      ? 'Objetivo seleccionado. Asiente para confirmar.'
+                                      : SeguimientoOcularService
+                                            .instance
+                                            .estado
+                                            .value,
+                                ),
+                                value:
+                                    VitaSacraApp.of(context)
+                                        ?.gestosHabilitados ??
+                                    false,
+                                onChanged: _establecerPreferenciaGestos,
+                              ),
+                              if (VitaSacraApp.of(context)?.gestosHabilitados ==
+                                  true)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    children: [
+                                      FilledButton.tonalIcon(
+                                        onPressed: _activarSeguimientoOcular,
+                                        icon: Icon(
+                                          _seguimientoOcular ||
+                                                  SeguimientoOcularService
+                                                      .instance
+                                                      .pausado
+                                              ? Icons.stop
+                                              : Icons.videocam_outlined,
+                                        ),
+                                        label: Text(
+                                          _seguimientoOcular ||
+                                                  SeguimientoOcularService
+                                                      .instance
+                                                      .pausado
+                                              ? 'Desactivar cámara'
+                                              : 'Activar cámara en esta sesión',
+                                        ),
+                                      ),
+                                      if (_seguimientoOcular ||
+                                          SeguimientoOcularService
+                                              .instance
+                                              .pausado) ...[
+                                        TextButton.icon(
+                                          onPressed: _alternarPausaSeguimiento,
+                                          icon: Icon(
+                                            SeguimientoOcularService
+                                                    .instance
+                                                    .pausado
+                                                ? Icons.play_arrow
+                                                : Icons.pause,
+                                          ),
+                                          label: Text(
+                                            SeguimientoOcularService
+                                                    .instance
+                                                    .pausado
+                                                ? 'Reanudar'
+                                                : 'Pausar',
+                                          ),
+                                        ),
+                                        TextButton.icon(
+                                          onPressed: SeguimientoOcularService
+                                              .instance
+                                              .recalibrar,
+                                          icon: const Icon(
+                                            Icons.center_focus_strong,
+                                          ),
+                                          label: const Text('Recalibrar'),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              const Padding(
+                                padding: EdgeInsets.only(top: 4, bottom: 12),
+                                child: Text(
+                                  'La cámara solo inicia tras activarla manualmente y aceptar el consentimiento. '
+                                  'Es una estimación local, no control ocular preciso ni herramienta clínica. '
+                                  'Rostro: mover objetivo; doble parpadeo: seleccionar; asentir: confirmar; '
+                                  'negar: cancelar.',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        if (_mensajeErrorGeneral != null) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: colores.error,
+                                width: 1.2,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: colores.error.withValues(alpha: 0.08),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.error_outline,
+                                  color: colores.error,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _mensajeErrorGeneral!,
+                                    style: TextStyle(
+                                      color: colores.error,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        TextFormField(
+                          controller: _correoController,
+                          focusNode: _correoFocusNode,
+                          enabled: !_cargando,
+                          keyboardType: TextInputType.emailAddress,
+                          textInputAction: TextInputAction.next,
+                          autofillHints: const [
+                            AutofillHints.email,
+                            AutofillHints.username,
+                          ],
+                          onChanged: (_) {
+                            if (_mensajeErrorGeneral != null) {
+                              setState(() {
+                                _mensajeErrorGeneral = null;
+                              });
+                            }
+                          },
+                          decoration: const InputDecoration(
+                            labelText: 'Correo electrónico',
+                            hintText: 'correo@ejemplo.com',
+                            prefixIcon: Icon(Icons.email_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 22),
+                        TextFormField(
+                          controller: _contrasenaController,
+                          focusNode: _contrasenaFocusNode,
+                          enabled: !_cargando,
+                          readOnly:
+                              _biometriaDisponible && !_permitirContrasena,
+                          obscureText: !_mostrarContrasena,
+                          textInputAction: TextInputAction.done,
+                          autofillHints: const [AutofillHints.password],
+                          onTap: () {
+                            if (_biometriaDisponible &&
+                                !_permitirContrasena &&
+                                !_cargando) {
+                              FocusScope.of(context).unfocus();
+                              _mostrarOpcionesAcceso();
+                            }
+                          },
+                          onChanged: (_) {
+                            if (_mensajeErrorGeneral != null) {
+                              setState(() {
+                                _mensajeErrorGeneral = null;
+                              });
+                            }
+                          },
+                          onFieldSubmitted: (_) {
+                            if (!_cargando) {
+                              _iniciarSesion();
+                            }
+                          },
+                          decoration: InputDecoration(
+                            labelText: 'Contraseña',
+                            prefixIcon: const Icon(Icons.lock_outline),
+                            suffixIcon: IconButton(
+                              onPressed: _cargando
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _mostrarContrasena =
+                                            !_mostrarContrasena;
+                                      });
+                                    },
+                              icon: Icon(
+                                _mostrarContrasena
+                                    ? Icons.visibility_off
+                                    : Icons.visibility,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            focusNode: _recuperacionFocusNode,
+                            onPressed: _cargando ? null : _abrirRecuperacion,
+                            child: const Text('¿Olvidaste tu contraseña?'),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 52,
+                          child: ElevatedButton(
+                            focusNode: _entrarFocusNode,
+                            onPressed: _cargando ? null : _iniciarSesion,
+                            child: _cargando
+                                ? const SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Text(
+                                    'Entrar',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              '¿No tienes una cuenta?',
+                              style: TextStyle(
+                                color: colores.onSurfaceVariant,
+                                fontSize: 14,
+                              ),
+                            ),
+                            TextButton(
+                              focusNode: _registroFocusNode,
+                              onPressed: _cargando ? null : _abrirRegistro,
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
+                              child: const Text(
+                                'Regístrate',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
+          ValueListenableBuilder<Offset?>(
+            valueListenable: SeguimientoOcularService.instance.posicionObjetivo,
+            builder: (context, posicion, _) {
+              if (posicion == null ||
+                  !SeguimientoOcularService.instance.activo) {
+                return const SizedBox.shrink();
+              }
+              final size = MediaQuery.sizeOf(context);
+              final left = (posicion.dx * size.width - 12)
+                  .clamp(0.0, size.width - 24)
+                  .toDouble();
+              final top = (posicion.dy * size.height - 12)
+                  .clamp(0.0, size.height - 24)
+                  .toDouble();
+              return Positioned(
+                left: left,
+                top: top,
+                child: IgnorePointer(
+                  child: Semantics(
+                    label: 'Objetivo aproximado de cámara',
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Theme.of(context).colorScheme.primaryContainer,
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.primary,
+                          width: 2,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(color: Colors.black26, blurRadius: 4),
+                        ],
+                      ),
+                      child: Center(
+                        child: Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

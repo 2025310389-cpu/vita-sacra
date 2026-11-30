@@ -1,9 +1,14 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
+import '../main.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import '../services/comandos_voz.dart';
+import '../services/secure_storage_service.dart';
+import '../views/configuracion_view.dart';
 import 'anatomia_3d_view.dart';
 import 'buscar_view.dart';
 import 'categorias_view.dart';
@@ -52,11 +57,17 @@ class _HomeViewState extends State<HomeView> {
 
   // Controlador del buscador.
   final TextEditingController _buscarController = TextEditingController();
+  final FocusNode _buscarFocusNode = FocusNode();
+  final SpeechToText _speechToText = SpeechToText();
 
   // Estado de las publicaciones.
   List<Map<String, dynamic>> _publicaciones = [];
   bool _cargando = true;
   bool _cerrandoSesion = false;
+  bool _escuchandoVoz = false;
+  bool _deteniendoVoz = false;
+  bool _modoDictado = false;
+  String _estadoVoz = 'Voz desactivada.';
   String? _error;
 
   // Identificador de la ultima consulta de publicaciones.
@@ -75,6 +86,18 @@ class _HomeViewState extends State<HomeView> {
 
     // Consultar las publicaciones al abrir la pantalla.
     _cargarPublicaciones();
+    _cargarPreferenciasUsuario();
+  }
+
+  Future<void> _cargarPreferenciasUsuario() async {
+    try {
+      final correo = await SecureStorageService.obtenerCorreo();
+      if (correo != null && mounted) {
+        await VitaSacraApp.of(context)?.cambiarUsuarioPreferencias(correo);
+      }
+    } catch (_) {
+      // A preference lookup must not block access to the authenticated area.
+    }
   }
 
   // Consultar las publicaciones desde FastAPI.
@@ -173,10 +196,192 @@ class _HomeViewState extends State<HomeView> {
     if (!mounted || _cerrandoSesion) {
       return;
     }
+    if (_escuchandoVoz) {
+      await _detenerComandosVoz();
+    }
+    if (!mounted) return;
 
     await Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => pantalla),
+    );
+  }
+
+  Future<void> _alternarComandosVoz() async {
+    if (_escuchandoVoz) {
+      await _detenerComandosVoz();
+      return;
+    }
+    if (VitaSacraApp.of(context)?.comandosVozHabilitados != true) {
+      _mostrarMensaje(
+        'Activa primero los comandos de voz en Configuración. El micrófono '
+        'solo se inicia cuando tocas este botón.',
+      );
+      return;
+    }
+
+    final disponible = await _speechToText.initialize(
+      onError: (error) {
+        if (!mounted) return;
+        setState(() {
+          _escuchandoVoz = false;
+          _modoDictado = false;
+          _estadoVoz = 'Error de reconocimiento: ${error.errorMsg}';
+        });
+      },
+      onStatus: (status) {
+        if (!mounted || status == 'listening') return;
+        if (_escuchandoVoz && !_deteniendoVoz) {
+          setState(
+            () => _estadoVoz = 'Escucha activa; reanudando reconocimiento…',
+          );
+          Future<void>.delayed(
+            const Duration(milliseconds: 250),
+            _reanudarComandosVoz,
+          );
+          return;
+        }
+        setState(() {
+          _escuchandoVoz = false;
+          _modoDictado = false;
+          if (status == 'notListening' || status == 'done') {
+            _estadoVoz = 'Escucha detenida. Toca el micrófono para reanudar.';
+          }
+        });
+      },
+    );
+    if (!disponible || !mounted) {
+      _mostrarMensaje('El reconocimiento de voz no está disponible.');
+      return;
+    }
+    _escucharComandosVoz();
+    if (!mounted) return;
+    setState(() {
+      _escuchandoVoz = true;
+      _modoDictado = false;
+      _estadoVoz =
+          'Escuchando comandos. Di un apartado, “dictar” o “cancelar”.';
+    });
+  }
+
+  void _escucharComandosVoz() {
+    _speechToText.listen(
+      listenOptions: SpeechListenOptions(
+        localeId: 'es_MX',
+        listenFor: const Duration(minutes: 2),
+        pauseFor: const Duration(seconds: 8),
+        partialResults: true,
+        cancelOnError: true,
+      ),
+      onResult: (resultado) {
+        if (resultado.finalResult) {
+          _procesarComandoVoz(resultado.recognizedWords);
+        }
+      },
+    );
+  }
+
+  void _reanudarComandosVoz() {
+    if (!mounted || !_escuchandoVoz || _deteniendoVoz) return;
+    _escucharComandosVoz();
+  }
+
+  Future<void> _detenerComandosVoz() async {
+    _deteniendoVoz = true;
+    await _speechToText.stop();
+    if (!mounted) return;
+    setState(() {
+      _escuchandoVoz = false;
+      _modoDictado = false;
+      _estadoVoz = 'Micrófono detenido.';
+    });
+    _deteniendoVoz = false;
+  }
+
+  void _procesarComandoVoz(String frase) {
+    final comando = AnalizadorComandosVoz.analizar(frase);
+    if (comando.tipo == TipoComandoVoz.detener ||
+        comando.tipo == TipoComandoVoz.cancelar) {
+      _detenerComandosVoz();
+      return;
+    }
+    if (comando.tipo == TipoComandoVoz.seleccionarCampo &&
+        comando.destino == 'buscar') {
+      _modoDictado = false;
+      _buscarFocusNode.requestFocus();
+      setState(() => _estadoVoz = 'Campo de búsqueda seleccionado.');
+      return;
+    }
+    if (comando.tipo == TipoComandoVoz.seleccionarApartado) {
+      _modoDictado = false;
+      setState(() => _estadoVoz = 'Abriendo ${comando.destino}.');
+      switch (comando.destino) {
+        case 'inicio':
+          return;
+        case 'buscar':
+          _buscarFocusNode.requestFocus();
+          return;
+        case 'categorias':
+          _abrirCategorias();
+          return;
+        case 'recomendaciones':
+          _abrirRecomendaciones();
+          return;
+        case 'guardados':
+          _abrirGuardados();
+          return;
+        case 'establecimientos':
+          _abrirEstablecimientos();
+          return;
+        case 'medicamentos':
+          _abrirMedicamentos();
+          return;
+        case 'anatomia':
+          _abrirAnatomia3D();
+          return;
+        case 'perfil':
+          _abrirPerfil();
+          return;
+        case 'configuracion':
+          _abrirPantalla(const ConfiguracionView());
+          return;
+      }
+    }
+    if (comando.tipo == TipoComandoVoz.iniciarDictado) {
+      if (!_buscarFocusNode.hasFocus) {
+        _mostrarMensaje(
+          'Selecciona primero el campo de búsqueda y luego di “dictar”.',
+        );
+        return;
+      }
+      setState(() {
+        _modoDictado = true;
+        _estadoVoz =
+            'Dictando en búsqueda. Di “detener dictado” para terminar.';
+      });
+      return;
+    }
+    if (_modoDictado && frase.trim().isNotEmpty) {
+      final seleccion = _buscarController.selection;
+      final inicio = seleccion.isValid
+          ? seleccion.start
+          : _buscarController.text.length;
+      final fin = seleccion.isValid
+          ? seleccion.end
+          : _buscarController.text.length;
+      final texto = _buscarController.text;
+      final nuevoTexto = texto.replaceRange(inicio, fin, frase.trim());
+      _buscarController.value = TextEditingValue(
+        text: nuevoTexto,
+        selection: TextSelection.collapsed(
+          offset: inicio + frase.trim().length,
+        ),
+      );
+      setState(() => _estadoVoz = 'Texto dictado. Revisa antes de buscar.');
+      return;
+    }
+    _mostrarMensaje(
+      'No reconocí ese comando. Di el nombre de un apartado o “dictar”.',
     );
   }
 
@@ -272,8 +477,11 @@ class _HomeViewState extends State<HomeView> {
     });
 
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    final app = VitaSacraApp.of(context);
+    final navigator = Navigator.of(context);
 
     try {
+      await _detenerComandosVoz();
       final bool operacionesRemotasCompletas = await _authService
           .cerrarSesion();
 
@@ -282,8 +490,8 @@ class _HomeViewState extends State<HomeView> {
       }
 
       // Regresar al inicio de sesion.
-      Navigator.pushAndRemoveUntil(
-        context,
+      await app?.cambiarUsuarioPreferencias(null);
+      navigator.pushAndRemoveUntil(
         MaterialPageRoute(builder: (context) => const LoginView()),
         (route) => false,
       );
@@ -505,6 +713,9 @@ class _HomeViewState extends State<HomeView> {
 
     // Liberar los recursos de la pantalla.
     _buscarController.dispose();
+    _buscarFocusNode.dispose();
+    _deteniendoVoz = true;
+    _speechToText.stop();
     _apiService.cerrar();
     _authService.cerrarServicio();
 
@@ -534,6 +745,14 @@ class _HomeViewState extends State<HomeView> {
         ),
         centerTitle: false,
         actions: [
+          if (VitaSacraApp.of(context)?.comandosVozHabilitados == true)
+            IconButton(
+              tooltip: _escuchandoVoz
+                  ? 'Detener comandos de voz'
+                  : 'Iniciar comandos de voz',
+              onPressed: _alternarComandosVoz,
+              icon: Icon(_escuchandoVoz ? Icons.mic : Icons.mic_none_outlined),
+            ),
           // Acceso al perfil del usuario.
           IconButton(
             tooltip: 'Perfil',
@@ -580,12 +799,33 @@ class _HomeViewState extends State<HomeView> {
               _mensajeInicioActual,
               style: TextStyle(color: colores.onSurfaceVariant),
             ),
+            if (_escuchandoVoz || _estadoVoz != 'Voz desactivada.')
+              Semantics(
+                liveRegion: true,
+                child: Row(
+                  children: [
+                    Expanded(child: Text(_estadoVoz)),
+                    if (_escuchandoVoz)
+                      TextButton(
+                        onPressed: _detenerComandosVoz,
+                        child: const Text('Detener voz'),
+                      ),
+                  ],
+                ),
+              ),
+            if (_escuchandoVoz)
+              const Text(
+                'Apartados: inicio, buscar, categorías, recomendaciones, '
+                'guardados, establecimientos, medicamentos, anatomía, perfil y configuración.',
+                style: TextStyle(fontSize: 12),
+              ),
 
             const SizedBox(height: 24),
 
             // Campo de busqueda.
             TextField(
               controller: _buscarController,
+              focusNode: _buscarFocusNode,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) {
                 _buscarPublicaciones();

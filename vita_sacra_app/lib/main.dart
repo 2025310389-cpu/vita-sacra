@@ -9,6 +9,8 @@ const String _claveTemaDaltonico = 'vita_sacra_theme_daltonico';
 const String _claveAltoContraste = 'vita_sacra_alto_contraste';
 const String _claveTamanoTexto = 'vita_sacra_tamano_texto';
 const String _claveLecturaVoz = 'vita_sacra_lectura_voz';
+const String _claveComandosVoz = 'vita_sacra_comandos_voz';
+const String _claveGestos = 'vita_sacra_gestos';
 
 // Punto de entrada de la aplicacion.
 Future<void> main() async {
@@ -41,6 +43,9 @@ class VitaSacraAppState extends State<VitaSacraApp> {
   bool _altoContraste = false;
   double _factorTexto = 1.0;
   bool _lecturaVoz = false;
+  bool _comandosVozHabilitados = false;
+  bool _gestosHabilitados = false;
+  String? _usuarioPreferenciasId;
 
   // Consultar el tema seleccionado.
   ThemeMode get temaActual => _temaActual;
@@ -48,6 +53,8 @@ class VitaSacraAppState extends State<VitaSacraApp> {
   bool get altoContraste => _altoContraste;
   double get factorTexto => _factorTexto;
   bool get lecturaVoz => _lecturaVoz;
+  bool get comandosVozHabilitados => _comandosVozHabilitados;
+  bool get gestosHabilitados => _gestosHabilitados;
 
   @override
   void initState() {
@@ -57,6 +64,120 @@ class VitaSacraAppState extends State<VitaSacraApp> {
     _altoContraste = widget.preferencias?.getBool(_claveAltoContraste) ?? false;
     _factorTexto = widget.preferencias?.getDouble(_claveTamanoTexto) ?? 1.0;
     _lecturaVoz = widget.preferencias?.getBool(_claveLecturaVoz) ?? false;
+    _comandosVozHabilitados =
+        widget.preferencias?.getBool(_claveComandosVoz) ?? false;
+    _gestosHabilitados = widget.preferencias?.getBool(_claveGestos) ?? false;
+  }
+
+  String _claveUsuario(String clave, String usuario) =>
+      '${clave}_${_identificadorPreferencias(usuario)}';
+
+  String _identificadorPreferencias(String usuario) {
+    var hash = 0xcbf29ce484222325;
+    for (final unidad in usuario.trim().toLowerCase().codeUnits) {
+      hash = ((hash ^ unidad) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+    }
+    return hash.toRadixString(16);
+  }
+
+  Future<void> cambiarUsuarioPreferencias(String? usuario) async {
+    final identidad = usuario?.trim().toLowerCase();
+    final nuevaIdentidad = identidad == null || identidad.isEmpty
+        ? null
+        : identidad;
+    if (_usuarioPreferenciasId == nuevaIdentidad) return;
+
+    final preferencias = widget.preferencias;
+    if (nuevaIdentidad == null) {
+      final tema = preferencias?.getString(_claveTemaPreferido);
+      if (!mounted) return;
+      setState(() {
+        _usuarioPreferenciasId = null;
+        _temaActual = tema == 'light'
+            ? ThemeMode.light
+            : tema == 'dark'
+            ? ThemeMode.dark
+            : ThemeMode.system;
+        _temaDaltonico = preferencias?.getBool(_claveTemaDaltonico) ?? false;
+        _altoContraste = preferencias?.getBool(_claveAltoContraste) ?? false;
+        _factorTexto = preferencias?.getDouble(_claveTamanoTexto) ?? 1.0;
+        _lecturaVoz = preferencias?.getBool(_claveLecturaVoz) ?? false;
+        _comandosVozHabilitados =
+            preferencias?.getBool(_claveComandosVoz) ?? false;
+        _gestosHabilitados = preferencias?.getBool(_claveGestos) ?? false;
+      });
+      return;
+    }
+
+    final puedeMigrarPreferenciasInvitado = _usuarioPreferenciasId == null;
+    final guestTheme = _temaActual.name;
+    final guestDaltonico = _temaDaltonico;
+    final guestContraste = _altoContraste;
+    final guestTexto = _factorTexto;
+    final guestLectura = _lecturaVoz;
+    final guestComandos = _comandosVozHabilitados;
+    final guestGestos = _gestosHabilitados;
+    String clave(String key) => _claveUsuario(key, nuevaIdentidad);
+    const clavesPreferencias = [
+      _claveTemaPreferido,
+      _claveTemaDaltonico,
+      _claveAltoContraste,
+      _claveTamanoTexto,
+      _claveLecturaVoz,
+      _claveComandosVoz,
+      _claveGestos,
+    ];
+    final tienePreferencias = clavesPreferencias.any(
+      (key) => preferencias?.containsKey(clave(key)) == true,
+    );
+    final copiarPreferenciasInvitado =
+        puedeMigrarPreferenciasInvitado && !tienePreferencias;
+
+    if (preferencias != null && copiarPreferenciasInvitado) {
+      await preferencias.setString(clave(_claveTemaPreferido), guestTheme);
+      await preferencias.setBool(clave(_claveTemaDaltonico), guestDaltonico);
+      await preferencias.setBool(clave(_claveAltoContraste), guestContraste);
+      await preferencias.setDouble(clave(_claveTamanoTexto), guestTexto);
+      await preferencias.setBool(clave(_claveLecturaVoz), guestLectura);
+      await preferencias.setBool(clave(_claveComandosVoz), guestComandos);
+      await preferencias.setBool(clave(_claveGestos), guestGestos);
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _usuarioPreferenciasId = nuevaIdentidad;
+      final tema =
+          preferencias?.getString(clave(_claveTemaPreferido)) ??
+          (copiarPreferenciasInvitado ? guestTheme : null);
+      _temaActual = tema == 'light'
+          ? ThemeMode.light
+          : tema == 'dark'
+          ? ThemeMode.dark
+          : ThemeMode.system;
+      _temaDaltonico =
+          preferencias?.getBool(clave(_claveTemaDaltonico)) ??
+          (copiarPreferenciasInvitado ? guestDaltonico : false);
+      _altoContraste =
+          preferencias?.getBool(clave(_claveAltoContraste)) ??
+          (copiarPreferenciasInvitado ? guestContraste : false);
+      _factorTexto =
+          preferencias?.getDouble(clave(_claveTamanoTexto)) ??
+          (copiarPreferenciasInvitado ? guestTexto : 1.0);
+      _lecturaVoz =
+          preferencias?.getBool(clave(_claveLecturaVoz)) ??
+          (copiarPreferenciasInvitado ? guestLectura : false);
+      _comandosVozHabilitados =
+          preferencias?.getBool(clave(_claveComandosVoz)) ??
+          (copiarPreferenciasInvitado ? guestComandos : false);
+      _gestosHabilitados =
+          preferencias?.getBool(clave(_claveGestos)) ??
+          (copiarPreferenciasInvitado ? guestGestos : false);
+    });
+  }
+
+  String _claveActual(String clave) {
+    final usuario = _usuarioPreferenciasId;
+    return usuario == null ? clave : _claveUsuario(clave, usuario);
   }
 
   ThemeMode _leerTemaGuardado() {
@@ -85,7 +206,7 @@ class VitaSacraAppState extends State<VitaSacraApp> {
 
     if (preferencias != null) {
       final bool guardado = await preferencias.setString(
-        _claveTemaPreferido,
+        _claveActual(_claveTemaPreferido),
         tema.name,
       );
 
@@ -104,27 +225,51 @@ class VitaSacraAppState extends State<VitaSacraApp> {
   }
 
   Future<void> cambiarTemaDaltonico(bool activo) async {
-    await widget.preferencias?.setBool(_claveTemaDaltonico, activo);
+    await widget.preferencias?.setBool(
+      _claveActual(_claveTemaDaltonico),
+      activo,
+    );
     if (!mounted) return;
     setState(() => _temaDaltonico = activo);
   }
 
   Future<void> cambiarAltoContraste(bool activo) async {
-    await widget.preferencias?.setBool(_claveAltoContraste, activo);
+    await widget.preferencias?.setBool(
+      _claveActual(_claveAltoContraste),
+      activo,
+    );
     if (!mounted) return;
     setState(() => _altoContraste = activo);
   }
 
   Future<void> cambiarTamanoTexto(double factor) async {
-    await widget.preferencias?.setDouble(_claveTamanoTexto, factor);
+    await widget.preferencias?.setDouble(
+      _claveActual(_claveTamanoTexto),
+      factor,
+    );
     if (!mounted) return;
     setState(() => _factorTexto = factor);
   }
 
   Future<void> cambiarLecturaVoz(bool activa) async {
-    await widget.preferencias?.setBool(_claveLecturaVoz, activa);
+    await widget.preferencias?.setBool(_claveActual(_claveLecturaVoz), activa);
     if (!mounted) return;
     setState(() => _lecturaVoz = activa);
+  }
+
+  Future<void> cambiarComandosVoz(bool activos) async {
+    await widget.preferencias?.setBool(
+      _claveActual(_claveComandosVoz),
+      activos,
+    );
+    if (!mounted) return;
+    setState(() => _comandosVozHabilitados = activos);
+  }
+
+  Future<void> cambiarGestosHabilitados(bool activos) async {
+    await widget.preferencias?.setBool(_claveActual(_claveGestos), activos);
+    if (!mounted) return;
+    setState(() => _gestosHabilitados = activos);
   }
 
   @override

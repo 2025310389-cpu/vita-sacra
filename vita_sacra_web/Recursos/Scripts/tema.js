@@ -1,17 +1,83 @@
 (function () {
     'use strict';
 
+    var urlScriptTema = document.currentScript && document.currentScript.src
+        ? document.currentScript.src
+        : window.location.href;
+
+    function importarModuloTema(ruta) {
+        return import(new URL(ruta, urlScriptTema).href);
+    }
+
     var claveTema = 'vita-sacra-tema';
     var claveDaltonico = 'vita-sacra-daltonico';
     var claveContraste = 'vita-sacra-alto-contraste';
     var claveTexto = 'vita-sacra-texto';
     var claveLectura = 'vita-sacra-lectura';
     var claveDictado = 'vita-sacra-dictado';
+    var claveOcular = 'vita-sacra-ocular';
+    var cabeceraPreferencias = document.querySelector('.cabecera-global');
+    var idPreferenciasUsuario = cabeceraPreferencias
+        ? cabeceraPreferencias.getAttribute('data-preferencias-usuario')
+        : '';
+    var hashCorreoPreferencias = cabeceraPreferencias
+        ? cabeceraPreferencias.getAttribute('data-preferencias-correo-hash')
+        : '';
+    var alcancePreferencias = idPreferenciasUsuario
+        ? 'usuario-' + idPreferenciasUsuario
+        : cabeceraPreferencias
+            ? 'visitante'
+            : document.body.getAttribute('data-preferencias-alcance') || 'local';
+    var prefijoPreferencias = 'vita-sacra-preferencias-v2:' + alcancePreferencias + ':';
     var botonTema = document.getElementById('cambiarTema');
+    var escuchaVozActiva = false;
+    var persistenciaPreferencias = null;
+    var cargaPersistenciaPreferencias = null;
+    var clavesPersistibles = [claveTema, claveDaltonico, claveContraste, claveTexto, claveLectura, claveDictado, claveOcular];
+
+    function clavePreferencias(clave) {
+        return persistenciaPreferencias
+            ? persistenciaPreferencias.clavePreferencias(alcancePreferencias, clave)
+            : prefijoPreferencias + clave;
+    }
+
+    function recuperarPreferenciasPendientes() {
+        if (!idPreferenciasUsuario || !hashCorreoPreferencias) return;
+        if (persistenciaPreferencias) {
+            persistenciaPreferencias.migrarPreferenciasPendientes(
+                window.localStorage,
+                idPreferenciasUsuario,
+                hashCorreoPreferencias
+            );
+            return;
+        }
+        try {
+            var yaTienePreferencias = clavesPersistibles.some(function (clave) {
+                return window.localStorage.getItem(clavePreferencias(clave)) !== null;
+            });
+            var pendiente = 'vita-sacra-preferencias-pendientes:' + hashCorreoPreferencias;
+            var serializado = window.localStorage.getItem(pendiente);
+            if (!serializado) return;
+            if (!yaTienePreferencias) {
+                var preferencias = JSON.parse(serializado);
+                clavesPersistibles.forEach(function (clave) {
+                    if (typeof preferencias[clave] === 'string') {
+                        window.localStorage.setItem(clavePreferencias(clave), preferencias[clave]);
+                    }
+                });
+            }
+            window.localStorage.removeItem(pendiente);
+        } catch (error) {
+            // La preferencia sigue siendo opcional si el almacenamiento no está disponible.
+        }
+    }
 
     function leerClave(clave, valoresPermitidos) {
         try {
-            var valor = window.localStorage.getItem(clave);
+            var valor = window.localStorage.getItem(clavePreferencias(clave));
+            if (valor === null && alcancePreferencias === 'acceso') {
+                valor = window.localStorage.getItem(clave);
+            }
             return valoresPermitidos.indexOf(valor) >= 0 ? valor : null;
         } catch (error) {
             return null;
@@ -20,10 +86,73 @@
 
     function guardarClave(clave, valor) {
         try {
-            window.localStorage.setItem(clave, valor);
+            window.localStorage.setItem(clavePreferencias(clave), valor);
         } catch (error) {
             // El cambio sigue activo durante la página actual.
         }
+    }
+
+    function reenviarFormularioLogin(formulario, botonEnvio) {
+        formulario.dataset.enviandoPreferencias = 'true';
+        if (typeof formulario.requestSubmit === 'function') {
+            try {
+                formulario.requestSubmit(botonEnvio || undefined);
+                return;
+            } catch (error) {
+                // Continue with the native form submission on older browsers.
+            }
+        }
+        var indicador = document.createElement('input');
+        indicador.type = 'hidden';
+        indicador.name = 'iniciar_sesion';
+        indicador.value = '';
+        formulario.appendChild(indicador);
+        formulario.submit();
+    }
+
+    function guardarPreferenciasPendientes(correo, formulario, botonEnvio) {
+        var correoNormalizado = correo.trim().toLowerCase();
+        if (!window.crypto || !window.crypto.subtle || !window.TextEncoder || !correoNormalizado) {
+            reenviarFormularioLogin(formulario, botonEnvio);
+            return;
+        }
+        var digestCorreo;
+        try {
+            digestCorreo = window.crypto.subtle.digest(
+                'SHA-256',
+                new window.TextEncoder().encode(correoNormalizado)
+            );
+        } catch (error) {
+            reenviarFormularioLogin(formulario, botonEnvio);
+            return;
+        }
+        digestCorreo.then(function (digest) {
+            var hash = Array.prototype.map.call(new Uint8Array(digest), function (byte) {
+                return byte.toString(16).padStart(2, '0');
+            }).join('');
+            var preferencias = {};
+            clavesPersistibles.forEach(function (clave) {
+                preferencias[clave] = leerClave(clave, ['0', '1', 'claro', 'oscuro', 'normal', 'grande', 'muy-grande']) || '0';
+            });
+            return cargaPersistenciaPreferencias.then(function (persistencia) {
+                if (persistencia) {
+                    persistencia.guardarPreferenciasPendientes(window.localStorage, hash, preferencias);
+                    return;
+                }
+                try {
+                    window.localStorage.setItem(
+                        'vita-sacra-preferencias-pendientes:' + hash,
+                        JSON.stringify(preferencias)
+                    );
+                } catch (error) {
+                    // El acceso continúa aunque las preferencias no puedan guardarse.
+                }
+            });
+        }).catch(function () {
+            return null;
+        }).then(function () {
+            reenviarFormularioLogin(formulario, botonEnvio);
+        });
     }
 
     function aplicarTema(tema) {
@@ -55,16 +184,34 @@
             var activo = false;
             if (accion === 'daltonico') activo = daltonico;
             if (accion === 'contraste') activo = contraste;
+            if (accion === 'texto-normal') activo = texto === 'normal';
             if (accion === 'texto-grande') activo = texto === 'grande';
             if (accion === 'texto-muy-grande') activo = texto === 'muy-grande';
-            if (accion === 'dictado') activo = leerClave(claveDictado, ['1']) === '1';
+            if (accion === 'dictado') activo = escuchaVozActiva;
             if (accion === 'lectura') activo = leerClave(claveLectura, ['1']) === '1';
             boton.setAttribute('aria-pressed', activo ? 'true' : 'false');
+            if (accion === 'dictado' && reconocimientoVoz) {
+                boton.textContent = escuchaVozActiva
+                    ? 'Detener comandos de voz'
+                    : leerClave(claveDictado, ['1']) === '1'
+                        ? 'Iniciar comandos de voz (preferencia guardada)'
+                        : 'Iniciar comandos de voz';
+            }
         });
     }
 
-    aplicarTema(leerClave(claveTema, ['claro', 'oscuro']) || 'claro');
-    aplicarPreferencias();
+    cargaPersistenciaPreferencias = importarModuloTema('./preferencias-persistencia.mjs').then(function (persistencia) {
+        persistenciaPreferencias = persistencia;
+        recuperarPreferenciasPendientes();
+        aplicarTema(leerClave(claveTema, ['claro', 'oscuro']) || 'claro');
+        aplicarPreferencias();
+        return persistencia;
+    }).catch(function () {
+        recuperarPreferenciasPendientes();
+        aplicarTema(leerClave(claveTema, ['claro', 'oscuro']) || 'claro');
+        aplicarPreferencias();
+        return null;
+    });
 
     if (botonTema) {
         botonTema.addEventListener('click', function () {
@@ -95,12 +242,11 @@
                 guardarClave(claveLectura, lecturaActiva ? '1' : '0');
                 if (!lecturaActiva && 'speechSynthesis' in window) window.speechSynthesis.cancel();
             } else if (accion === 'dictado') {
-                var dictadoActivo = boton.getAttribute('aria-pressed') !== 'true';
-                boton.setAttribute('aria-pressed', dictadoActivo ? 'true' : 'false');
-                guardarClave(claveDictado, dictadoActivo ? '1' : '0');
-                if (!dictadoActivo && reconocimientoVoz) reconocimientoVoz.stop();
+                if (escuchaVozActiva) detenerReconocimientoVoz('Dictado detenido. El texto ya insertado se conserva.', true);
+                else iniciarReconocimientoVoz();
             } else if (accion === 'ocular') {
                 if (inicioSeguimientoEnCurso || boton.getAttribute('aria-pressed') === 'true') {
+                    guardarClave(claveOcular, '0');
                     detenerSeguimientoOcular();
                 } else {
                     solicitarSeguimientoOcular();
@@ -116,51 +262,316 @@
 
     var ClaseReconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
     var reconocimientoVoz = ClaseReconocimiento ? new ClaseReconocimiento() : null;
+    var utilidadesComandosVoz = null;
+    importarModuloTema('./comandos-voz.mjs').then(function (utilidades) {
+        utilidadesComandosVoz = utilidades;
+    }).catch(function () {
+        errorCargaComandosVoz = true;
+    });
+    var modoDictadoVoz = false;
+    var campoDictadoVoz = null;
+    var ultimoCampoVozEnfocado = null;
+    var temporizadorReinicioVoz = 0;
+    var inicioReconocimientoVozEnCurso = false;
+    var errorCargaComandosVoz = false;
+    var botonDictadoVoz = document.querySelector('[data-accesibilidad="dictado"]');
+    var estadoDictadoVoz = null;
+
+    if (botonDictadoVoz) {
+        estadoDictadoVoz = document.createElement('p');
+        estadoDictadoVoz.id = 'estado-dictado-voz';
+        estadoDictadoVoz.className = 'estado-dictado-voz';
+        estadoDictadoVoz.setAttribute('role', 'status');
+        estadoDictadoVoz.setAttribute('aria-live', 'polite');
+        estadoDictadoVoz.textContent = leerClave(claveDictado, ['1']) === '1'
+            ? 'Preferencia de voz guardada. El micrófono está apagado; actívalo cuando quieras usarlo.'
+            : 'Micrófono apagado. Activa los comandos de voz para empezar; puedes detenerlos en cualquier momento.';
+        botonDictadoVoz.insertAdjacentElement('afterend', estadoDictadoVoz);
+    }
+    document.querySelectorAll('[data-accesibilidad="dictado"]').forEach(function (boton) {
+        boton.setAttribute('aria-describedby', 'estado-dictado-voz');
+    });
+
+    function campoDictable(campo) {
+        return !!campo &&
+            /^(INPUT|TEXTAREA)$/i.test(campo.tagName) &&
+            !campo.disabled &&
+            !campo.readOnly &&
+            (campo.tagName.toLowerCase() === 'textarea' ||
+                /^(text|email|search|url|tel)$/i.test(campo.type || 'text'));
+    }
+
+    function nombresCampoVoz(campo) {
+        var nombres = [campo.getAttribute('aria-label'), campo.getAttribute('placeholder'), campo.name, campo.id];
+        if (campo.labels) {
+            Array.prototype.forEach.call(campo.labels, function (etiqueta) {
+                nombres.push(etiqueta.textContent);
+            });
+        }
+        return nombres.filter(Boolean);
+    }
+
+    function obtenerCampoDictable(nombre) {
+        var campos = Array.prototype.map.call(
+            document.querySelectorAll('input:not([type]), input[type="text"], input[type="email"], input[type="search"], input[type="url"], input[type="tel"], textarea'),
+            function (campo) {
+                return { elemento: campo, nombres: nombresCampoVoz(campo) };
+            }
+        );
+        var resuelto = utilidadesComandosVoz &&
+            utilidadesComandosVoz.resolverCampoVoz(nombre, campos);
+        return resuelto && campoDictable(resuelto.elemento) ? resuelto.elemento : null;
+    }
+
+    function obtenerSeccionVoz(nombre) {
+        var enlacesNavegacion = Array.prototype.map.call(
+            document.querySelectorAll('nav.navegacion-global a[href]'),
+            function (enlace) {
+                return { nombre: enlace.textContent, elemento: enlace };
+            }
+        );
+        var resuelto = utilidadesComandosVoz &&
+            utilidadesComandosVoz.resolverSeccionVoz(nombre, enlacesNavegacion);
+        if (resuelto) return resuelto.elemento;
+        var enlacesContenido = Array.prototype.map.call(
+            document.querySelectorAll('main a[href]'),
+            function (enlace) {
+                return { nombre: enlace.textContent, elemento: enlace };
+            }
+        );
+        resuelto = utilidadesComandosVoz &&
+            utilidadesComandosVoz.resolverSeccionVoz(nombre, enlacesContenido);
+        return resuelto ? resuelto.elemento : null;
+    }
+
+    function actualizarEstadoDictado(texto) {
+        if (estadoDictadoVoz) estadoDictadoVoz.textContent = texto;
+    }
+
+    function actualizarBotonDictado() {
+        document.querySelectorAll('[data-accesibilidad="dictado"]').forEach(function (boton) {
+            boton.setAttribute('aria-pressed', escuchaVozActiva ? 'true' : 'false');
+            boton.textContent = reconocimientoVoz
+                ? escuchaVozActiva
+                    ? 'Detener comandos de voz'
+                    : leerClave(claveDictado, ['1']) === '1'
+                        ? 'Iniciar comandos de voz (preferencia guardada)'
+                        : 'Iniciar comandos de voz'
+                : 'Comandos de voz no disponibles';
+            boton.disabled = !reconocimientoVoz;
+        });
+    }
+
+    function detenerReconocimientoVoz(mensaje, guardarComoApagado) {
+        escuchaVozActiva = false;
+        inicioReconocimientoVozEnCurso = false;
+        modoDictadoVoz = false;
+        campoDictadoVoz = null;
+        if (temporizadorReinicioVoz) window.clearTimeout(temporizadorReinicioVoz);
+        temporizadorReinicioVoz = 0;
+        if (reconocimientoVoz) {
+            try {
+                reconocimientoVoz.stop();
+            } catch (error) {
+                // Puede haberse detenido por el navegador.
+            }
+        }
+        if (guardarComoApagado) guardarClave(claveDictado, '0');
+        actualizarBotonDictado();
+        if (mensaje) actualizarEstadoDictado(mensaje);
+    }
+
+    function insertarTextoDictado(texto) {
+        var campo = campoDictadoVoz || (campoDictable(document.activeElement) ? document.activeElement : null);
+        if (!campo) {
+            modoDictadoVoz = false;
+            actualizarEstadoDictado('No hay un campo seleccionado. Di “seleccionar” y el nombre del campo, o enfócalo, y vuelve a decir “dictar”.');
+            return;
+        }
+        var inicio = typeof campo.selectionStart === 'number' ? campo.selectionStart : campo.value.length;
+        var fin = typeof campo.selectionEnd === 'number' ? campo.selectionEnd : inicio;
+        var separador = campo.value && inicio > 0 && !/\s$/.test(campo.value.slice(0, inicio)) ? ' ' : '';
+        campo.value = campo.value.slice(0, inicio) + separador + texto + campo.value.slice(fin);
+        var posicion = inicio + separador.length + texto.length;
+        if (typeof campo.setSelectionRange === 'function') {
+            try {
+                campo.setSelectionRange(posicion, posicion);
+            } catch (error) {
+                // Algunos tipos de input no admiten selección de texto.
+            }
+        }
+        campo.dispatchEvent(new Event('input', { bubbles: true }));
+        actualizarEstadoDictado('Dictando en ' + (nombresCampoVoz(campo)[0] || 'el campo seleccionado') + '. Di “detener dictado” para parar.');
+    }
+
+    function procesarComandoVoz(texto) {
+        var comando = utilidadesComandosVoz.analizarComandoVoz(texto);
+        if (comando.tipo === 'detener' || comando.tipo === 'cancelar') {
+            detenerReconocimientoVoz(
+                comando.tipo === 'cancelar' ? 'Comando cancelado. El texto ya insertado se conserva.' : 'Dictado detenido. El texto ya insertado se conserva.',
+                true
+            );
+            return true;
+        }
+        if (comando.tipo === 'campo') {
+            var campo = obtenerCampoDictable(comando.nombre);
+            if (!campo) {
+                actualizarEstadoDictado('No encontré un campo de texto único llamado “' + comando.nombre + '”.');
+                return true;
+            }
+            campoDictadoVoz = campo;
+            campo.focus();
+            actualizarEstadoDictado('Campo seleccionado. Di “dictar” para empezar a insertar texto; no se enviará el formulario.');
+            return true;
+        }
+        if (comando.tipo === 'seccion') {
+            var enlace = obtenerSeccionVoz(comando.nombre);
+            if (!enlace) {
+                actualizarEstadoDictado('No encontré una sección disponible llamada “' + comando.nombre + '”.');
+                return true;
+            }
+            var destino = new URL(enlace.href, window.location.href);
+            if (destino.origin !== window.location.origin) {
+                actualizarEstadoDictado('Solo se permite navegar a secciones de Vita Sacra.');
+                return true;
+            }
+            var hayCambiosSinGuardar = !!formularioSinGuardar();
+            var navegacionAutorizada = utilidadesComandosVoz.autorizarNavegacionConCambios(
+                hayCambiosSinGuardar,
+                function () {
+                    return window.confirm('Hay cambios sin guardar. ¿Quieres abandonar esta página y perderlos?');
+                }
+            );
+            if (!navegacionAutorizada) {
+                actualizarEstadoDictado('Navegación cancelada. La página y los cambios del formulario se conservan.');
+                return true;
+            }
+            detenerReconocimientoVoz('Sección seleccionada: ' + enlace.textContent.trim() + '.', false);
+            enlace.focus();
+            window.location.assign(destino.href);
+            return true;
+        }
+        if (comando.tipo === 'dictar') {
+            campoDictadoVoz = campoDictadoVoz || (campoDictable(document.activeElement) ? document.activeElement : ultimoCampoVozEnfocado);
+            if (!campoDictable(campoDictadoVoz)) {
+                modoDictadoVoz = false;
+                actualizarEstadoDictado('Para dictar, enfoca un campo de texto o di “seleccionar” y su nombre. El micrófono sigue activo para comandos.');
+                return true;
+            }
+            modoDictadoVoz = true;
+            actualizarEstadoDictado('Dictando en ' + (nombresCampoVoz(campoDictadoVoz)[0] || 'el campo seleccionado') + '. Di “detener dictado” para parar.');
+            return true;
+        }
+        return false;
+    }
+
+    function esComandoVozExplicito(texto, comando) {
+        if (['detener', 'cancelar', 'dictar', 'campo'].indexOf(comando.tipo) >= 0) return true;
+        var frase = utilidadesComandosVoz.normalizarComando(texto);
+        return /^(?:ir a|navegar a|abrir|entrar a)\s+/.test(frase);
+    }
+
+    function iniciarReconocimientoVoz() {
+        if (!reconocimientoVoz || escuchaVozActiva || inicioReconocimientoVozEnCurso) return;
+        if (!utilidadesComandosVoz) {
+            actualizarEstadoDictado(errorCargaComandosVoz
+                ? 'No fue posible cargar los comandos de voz en este navegador.'
+                : 'Los comandos aún se están preparando. Toca de nuevo para activar el micrófono.');
+            return;
+        }
+        modoDictadoVoz = false;
+        campoDictadoVoz = null;
+        guardarClave(claveDictado, '1');
+        inicioReconocimientoVozEnCurso = true;
+        actualizarEstadoDictado('Solicitando permiso del micrófono al navegador...');
+        try {
+            reconocimientoVoz.start();
+        } catch (error) {
+            inicioReconocimientoVozEnCurso = false;
+            actualizarEstadoDictado('No se pudo iniciar el micrófono. Comprueba el permiso del navegador e inténtalo de nuevo.');
+        }
+    }
 
     if (reconocimientoVoz) {
         reconocimientoVoz.lang = 'es-MX';
-        reconocimientoVoz.continuous = false;
-        reconocimientoVoz.interimResults = true;
+        reconocimientoVoz.continuous = true;
+        reconocimientoVoz.interimResults = false;
 
-        reconocimientoVoz.onresult = function (evento) {
-            var campoActivo = document.activeElement;
-            if (!campoActivo || !/^(INPUT|TEXTAREA)$/i.test(campoActivo.tagName)) return;
-
-            var texto = '';
-            for (var indice = evento.resultIndex; indice < evento.results.length; indice++) {
-                texto += evento.results[indice][0].transcript;
-            }
-            if (texto.trim()) campoActivo.value = texto.trim();
+        reconocimientoVoz.onstart = function () {
+            inicioReconocimientoVozEnCurso = false;
+            escuchaVozActiva = true;
+            actualizarBotonDictado();
+            actualizarEstadoDictado('Escuchando comandos. Di una sección, “seleccionar” y un campo, o “dictar”. El navegador reconoce la voz; Vita Sacra no graba ni guarda audio.');
         };
-
-        reconocimientoVoz.onerror = function () {
-            document.querySelectorAll('[data-accesibilidad="dictado"]').forEach(function (boton) {
-                boton.setAttribute('aria-pressed', 'false');
-                boton.textContent = 'Dictado no disponible';
-            });
-            guardarClave(claveDictado, '0');
+        reconocimientoVoz.onresult = function (evento) {
+            for (var indice = evento.resultIndex; indice < evento.results.length; indice++) {
+                if (!evento.results[indice].isFinal) continue;
+                var texto = evento.results[indice][0].transcript.trim();
+                if (!texto) continue;
+                var comando = utilidadesComandosVoz.analizarComandoVoz(texto);
+                if (!modoDictadoVoz) {
+                    if (!procesarComandoVoz(texto)) {
+                        actualizarEstadoDictado('No reconocí ese comando. Di el nombre de una sección, “seleccionar” y un campo, o “dictar”.');
+                    }
+                    continue;
+                }
+                if (esComandoVozExplicito(texto, comando) && procesarComandoVoz(texto)) continue;
+                insertarTextoDictado(texto);
+            }
+        };
+        reconocimientoVoz.onerror = function (evento) {
+            inicioReconocimientoVozEnCurso = false;
+            escuchaVozActiva = false;
+            modoDictadoVoz = false;
+            actualizarBotonDictado();
+            var mensajes = {
+                'not-allowed': 'Permiso del micrófono denegado. Habilítalo en el navegador y activa los comandos de nuevo.',
+                'service-not-allowed': 'El navegador no permitió usar el reconocimiento de voz.',
+                'audio-capture': 'No se encontró un micrófono disponible.',
+                'no-speech': 'No se detectó voz. Activa los comandos para volver a intentarlo.'
+            };
+            actualizarEstadoDictado(mensajes[evento.error] || 'El reconocimiento de voz falló. Puedes activarlo de nuevo.');
+        };
+        reconocimientoVoz.onend = function () {
+            if (!escuchaVozActiva) return;
+            temporizadorReinicioVoz = window.setTimeout(function () {
+                temporizadorReinicioVoz = 0;
+                if (!escuchaVozActiva) return;
+                try {
+                    reconocimientoVoz.start();
+                } catch (error) {
+                    detenerReconocimientoVoz('El micrófono se detuvo. Activa los comandos de voz para reintentar.', false);
+                }
+            }, 250);
         };
     } else {
         document.querySelectorAll('[data-accesibilidad="dictado"]').forEach(function (boton) {
             boton.disabled = true;
-            boton.textContent = 'Dictado no disponible';
+            boton.textContent = 'Comandos de voz no disponibles';
         });
+        actualizarEstadoDictado('Este navegador no admite reconocimiento de voz.');
     }
+    actualizarBotonDictado();
 
     document.addEventListener('focusin', function (evento) {
-        var campo = evento.target;
-        if (
-            reconocimientoVoz &&
-            leerClave(claveDictado, ['1']) === '1' &&
-            /^(INPUT|TEXTAREA)$/i.test(campo.tagName)
-        ) {
-            try {
-                reconocimientoVoz.start();
-            } catch (error) {
-                // Evita reinicios simultáneos si el navegador ya escucha.
-            }
-        }
+        if (campoDictable(evento.target)) ultimoCampoVozEnfocado = evento.target;
     });
+
+    var formularioLoginPreferencias = document.querySelector('form button[name="iniciar_sesion"]');
+    if (formularioLoginPreferencias) {
+        formularioLoginPreferencias = formularioLoginPreferencias.closest('form');
+        formularioLoginPreferencias.addEventListener('submit', function (evento) {
+            if (
+                alcancePreferencias !== 'acceso' ||
+                formularioLoginPreferencias.dataset.enviandoPreferencias === 'true'
+            ) return;
+            var campoCorreo = formularioLoginPreferencias.querySelector('[name="correo"]');
+            if (!campoCorreo || !campoCorreo.value.trim()) return;
+            evento.preventDefault();
+            var botonEnvio = evento.submitter || formularioLoginPreferencias.querySelector('[name="iniciar_sesion"]');
+            guardarPreferenciasPendientes(campoCorreo.value, formularioLoginPreferencias, botonEnvio);
+        });
+    }
 
     var seguimientoActivo = false;
     var pistaSeguimiento = null;
@@ -178,7 +589,9 @@
     var miradaSuavizada = null;
     var rostroDetectadoAnteriormente = null;
     var elementoSeleccionadoOcular = null;
-    var temporizadorSeleccionOcular = 0;
+    var detectorGestosOculares = null;
+    var utilidadesGestosOculares = null;
+    var ojosAbiertosConsecutivos = 0;
 
     function actualizarEstadoOcular(texto, activo) {
         seguimientoActivo = !!activo;
@@ -191,7 +604,9 @@
                 ? 'Desactivar seguimiento ocular'
                 : inicioSeguimientoEnCurso
                     ? 'Cancelar activación del seguimiento ocular'
-                    : 'Activar seguimiento ocular';
+                    : leerClave(claveOcular, ['1']) === '1'
+                        ? 'Activar seguimiento ocular (preferencia guardada)'
+                        : 'Activar seguimiento ocular';
         });
         document.querySelectorAll('[data-calibrar-ocular]').forEach(function (boton) {
             boton.disabled = !activo || !!calibracionActual;
@@ -217,7 +632,7 @@
             var instrucciones = document.createElement('span');
             instrucciones.id = 'instrucciones-calibracion-ocular';
             instrucciones.className = 'solo-lectores';
-            instrucciones.textContent = 'Requiere activar la cámara con consentimiento. Mira cada punto y haz dos parpadeos para registrarlo.';
+            instrucciones.textContent = 'Requiere activar la cámara con consentimiento. Mantén la mirada estable en cada punto y haz dos parpadeos para registrarlo.';
             document.body.appendChild(instrucciones);
         }
     }
@@ -232,13 +647,12 @@
         dialogo.setAttribute('aria-labelledby', 'titulo-consentimiento-ocular');
         dialogo.innerHTML =
             '<h2 id="titulo-consentimiento-ocular">Consentimiento para seguimiento ocular</h2>' +
-            '<p>La cámara se utiliza únicamente para interpretar movimientos faciales y parpadeos en este dispositivo.</p>' +
+            '<p>La cámara estima la mirada y algunos movimientos de cabeza en este dispositivo. No es un control clínico ni preciso; la iluminación, la cámara y la postura pueden afectar los resultados.</p>' +
             '<ul>' +
-            '<li>No se guardan fotos, vídeos ni datos faciales.</li>' +
-            '<li>No se envían imágenes ni datos de mirada a Vita Sacra.</li>' +
-            '<li>El procesamiento se realiza localmente cuando el navegador admite el modelo.</li>' +
-            '<li>La cámara solo estima hacia dónde miras; la precisión depende de la cámara, la luz y tu posición.</li>' +
-            '<li>Calibra en esta página y haz dos parpadeos seguidos para seleccionar el control bajo el cursor.</li>' +
+            '<li>Las imágenes, el rostro, el iris, los puntos faciales y la estimación de mirada se procesan solo de forma local y temporal; no se guardan ni se envían.</li>' +
+            '<li>El modelo se descarga para funcionar en el navegador. No se usa audio.</li>' +
+            '<li>Calibra en esta página. Mantén la cabeza cómoda y neutra al terminar: dos parpadeos seleccionan el control señalado, asentir deliberadamente lo confirma y negar deliberadamente cancela o vuelve.</li>' +
+            '<li>La preferencia puede guardarse, pero la cámara nunca se inicia sola: tendrás que aceptar este consentimiento cada vez. Al desactivarla o salir de la página se detienen la cámara y el modelo.</li>' +
             '</ul>' +
             '<div class="acciones-consentimiento">' +
             '<button type="button" data-consentimiento="cancelar" class="boton-secundario">Cancelar</button>' +
@@ -262,6 +676,7 @@
         };
         dialogo.querySelector('[data-consentimiento="aceptar"]').onclick = function () {
             dialogo.close();
+            guardarClave(claveOcular, '1');
             iniciarSeguimientoOcular();
         };
     }
@@ -372,29 +787,6 @@
             : null;
     }
 
-    function mapearMirada(mirada, calibracion) {
-        if (!mirada || !calibracion) return null;
-        var x = mirada.x * calibracion.x[0] + mirada.y * calibracion.x[1] + calibracion.x[2];
-        var y = mirada.x * calibracion.y[0] + mirada.y * calibracion.y[1] + calibracion.y[2];
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-        return {
-            x: Math.max(0.03, Math.min(0.97, x)),
-            y: Math.max(0.03, Math.min(0.97, y))
-        };
-    }
-
-    function medianaMirada(muestras) {
-        function mediana(propiedad) {
-            var valores = muestras.map(function (muestra) {
-                return muestra[propiedad];
-            }).sort(function (a, b) {
-                return a - b;
-            });
-            return valores[Math.floor(valores.length / 2)];
-        }
-        return { x: mediana('x'), y: mediana('y') };
-    }
-
     function mostrarPuntoCalibracion() {
         if (!calibracionActual) return;
         var objetivo = calibracionActual.objetivos[calibracionActual.indice];
@@ -402,7 +794,7 @@
         calibracionActual.punto.style.top = (objetivo.y * 100) + '%';
         actualizarEstadoOcular(
             'Calibración ' + (calibracionActual.indice + 1) + ' de ' +
-            calibracionActual.objetivos.length + ': mira el punto y haz dos parpadeos para registrarlo.',
+            calibracionActual.objetivos.length + ': mantén la mirada en el punto y haz dos parpadeos cuando esté estable.',
             true
         );
     }
@@ -447,9 +839,13 @@
             indice: 0,
             objetivos: [
                 { x: 0.1, y: 0.1 },
+                { x: 0.5, y: 0.1 },
                 { x: 0.9, y: 0.1 },
+                { x: 0.9, y: 0.5 },
                 { x: 0.9, y: 0.9 },
+                { x: 0.5, y: 0.9 },
                 { x: 0.1, y: 0.9 },
+                { x: 0.1, y: 0.5 },
                 { x: 0.5, y: 0.5 }
             ],
             muestras: []
@@ -457,6 +853,8 @@
         historialMirada = [];
         miradaSuavizada = null;
         puntosCalibracion = null;
+        if (detectorGestosOculares) detectorGestosOculares.restablecer();
+        ojosAbiertosConsecutivos = 0;
         if (cursorOcular) cursorOcular.style.display = 'none';
         parpadeosRapidos = [];
         cancelar.focus();
@@ -466,6 +864,25 @@
     function detectarCierreOcular(ojoIzquierdo, ojoDerecho, cerradoAnteriormente) {
         var umbral = cerradoAnteriormente ? 0.4 : 0.65;
         return ojoIzquierdo > umbral && ojoDerecho > umbral;
+    }
+
+    function extraerPoseCabeza(puntos) {
+        var ojoIzquierdo = puntos[33];
+        var ojoDerecho = puntos[263];
+        var nariz = puntos[1];
+        var barbilla = puntos[152];
+        if (![ojoIzquierdo, ojoDerecho, nariz, barbilla].every(puntoValido)) return null;
+
+        var centroOjosX = (ojoIzquierdo.x + ojoDerecho.x) / 2;
+        var centroOjosY = (ojoIzquierdo.y + ojoDerecho.y) / 2;
+        var anchoOjos = Math.abs(ojoDerecho.x - ojoIzquierdo.x);
+        var altoRostro = barbilla.y - centroOjosY;
+        if (anchoOjos < 0.03 || Math.abs(altoRostro) < 0.04) return null;
+
+        return {
+            yaw: (nariz.x - centroOjosX) / anchoOjos,
+            pitch: (nariz.y - centroOjosY) / altoRostro
+        };
     }
 
     function mensajeRostroDetectado() {
@@ -507,12 +924,17 @@
 
         if (calibracionActual) {
             if (historialMirada.length < 5) {
-                actualizarEstadoOcular('Mantén los ojos abiertos y mira el punto un momento; luego repite el doble parpadeo.', true);
+                actualizarEstadoOcular('Mantén la mirada estable en el punto durante un momento y vuelve a hacer dos parpadeos.', true);
+                return;
+            }
+            var muestrasEstables = historialMirada.slice(-12);
+            if (!utilidadesGestosOculares || !utilidadesGestosOculares.miradaEstable(muestrasEstables, 0.045)) {
+                actualizarEstadoOcular('La mirada aún se mueve demasiado. Mantén los ojos abiertos y enfoca el punto antes de repetir.', true);
                 return;
             }
 
             calibracionActual.muestras.push({
-                mirada: medianaMirada(historialMirada.slice(-12)),
+                mirada: utilidadesGestosOculares.medianaMirada(muestrasEstables),
                 pantalla: calibracionActual.objetivos[calibracionActual.indice]
             });
             historialMirada = [];
@@ -532,7 +954,8 @@
                 return;
             }
 
-            actualizarEstadoOcular('Calibración lista. La bola estima tu mirada; dos parpadeos seleccionan el control señalado.', true);
+            if (detectorGestosOculares) detectorGestosOculares.restablecer();
+            actualizarEstadoOcular('Calibración lista. Mantén la cabeza neutra un momento; dos parpadeos seleccionan, asentir confirma y negar cancela o vuelve.', true);
             if (botonCalibrar) botonCalibrar.focus();
             return;
         }
@@ -570,18 +993,90 @@
         }
 
         if (elementoSeleccionadoOcular) elementoSeleccionadoOcular.classList.remove('seleccion-ocular');
-        if (temporizadorSeleccionOcular) window.clearTimeout(temporizadorSeleccionOcular);
         elementoSeleccionadoOcular = control;
         control.classList.add('seleccion-ocular');
+        if (cursorOcular) cursorOcular.setAttribute('data-state', 'seleccionado');
         control.focus();
-        actualizarEstadoOcular('Seleccionado: ' + nombreControlOcular(control) + '.', true);
-        temporizadorSeleccionOcular = window.setTimeout(function () {
-            if (elementoSeleccionadoOcular) elementoSeleccionadoOcular.classList.remove('seleccion-ocular');
-            elementoSeleccionadoOcular = null;
-            temporizadorSeleccionOcular = 0;
-        }, 1200);
+        actualizarEstadoOcular('Seleccionado: ' + nombreControlOcular(control) + '. Asiente deliberadamente para confirmar; niega para cancelar o volver.', true);
+    }
+
+    function limpiarSeleccionOcular() {
+        if (!elementoSeleccionadoOcular) return false;
+        elementoSeleccionadoOcular.classList.remove('seleccion-ocular');
+        elementoSeleccionadoOcular = null;
+        if (cursorOcular) cursorOcular.removeAttribute('data-state');
+        return true;
+    }
+
+    function confirmarSeleccionOcular() {
+        if (!elementoSeleccionadoOcular) {
+            actualizarEstadoOcular('Asentimiento detectado. Primero selecciona un control con dos parpadeos.', true);
+            return;
+        }
+        var control = elementoSeleccionadoOcular;
+        limpiarSeleccionOcular();
+        if (!control.isConnected || control.disabled) {
+            actualizarEstadoOcular('El control seleccionado ya no está disponible. Vuelve a señalarlo con la mirada.', true);
+            return;
+        }
+        actualizarEstadoOcular('Confirmado: ' + nombreControlOcular(control) + '.', true);
         control.click();
     }
+
+    function formularioSinGuardar() {
+        return document.querySelector('form[data-gesto-ocular-sucio="true"]');
+    }
+
+    function cancelarOcularContextualmente() {
+        if (calibracionActual) {
+            cancelarCalibracionOcular();
+            return;
+        }
+        if (limpiarSeleccionOcular()) {
+            actualizarEstadoOcular('Selección cancelada. Mira a otro control o niega de nuevo para volver.', true);
+            return;
+        }
+
+        var dialogo = document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+        var cancelar = dialogo && Array.prototype.find.call(
+            dialogo.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]'),
+            function (control) {
+                var texto = nombreControlOcular(control).toLowerCase();
+                return /cancel|volver|regresar|cerrar|descartar|no,/.test(texto) &&
+                    !/no cancelar|no cerrar/.test(texto);
+            }
+        );
+        var sucio = formularioSinGuardar();
+        if (sucio && !window.confirm('Hay cambios sin guardar. ¿Quieres continuar y arriesgarte a perderlos?')) {
+            actualizarEstadoOcular('Se conservan los cambios sin guardar.', true);
+            return;
+        }
+        if (cancelar && !cancelar.disabled) {
+            cancelar.click();
+            actualizarEstadoOcular('Acción cancelada.', true);
+            return;
+        }
+        if (dialogo && typeof dialogo.close === 'function') {
+            dialogo.close();
+            actualizarEstadoOcular('Ventana cerrada.', true);
+            return;
+        }
+        if (window.history.length > 1) {
+            window.history.back();
+            actualizarEstadoOcular('Volviendo a la página anterior.', true);
+            return;
+        }
+        actualizarEstadoOcular('No hay una acción pendiente ni una página anterior a la que volver.', true);
+    }
+
+    document.addEventListener('input', function (evento) {
+        var formulario = evento.target && evento.target.closest && evento.target.closest('form');
+        if (formulario) formulario.setAttribute('data-gesto-ocular-sucio', 'true');
+    });
+    document.addEventListener('change', function (evento) {
+        var formulario = evento.target && evento.target.closest && evento.target.closest('form');
+        if (formulario) formulario.setAttribute('data-gesto-ocular-sucio', 'true');
+    });
 
     async function iniciarSeguimientoOcular() {
         if (seguimientoActivo || inicioSeguimientoEnCurso) return;
@@ -618,7 +1113,7 @@
             videoSeguimiento.muted = true;
             videoSeguimiento.playsInline = true;
             videoSeguimiento.setAttribute('aria-hidden', 'true');
-            videoSeguimiento.style.cssText = 'position:fixed;right:12px;bottom:12px;width:160px;height:120px;object-fit:cover;z-index:9998;border:2px solid #075b82;border-radius:10px;';
+            videoSeguimiento.style.cssText = 'position:fixed;right:12px;bottom:12px;width:160px;height:120px;object-fit:cover;z-index:9998;border:2px solid #075b82;border-radius:10px;pointer-events:none;';
             videoSeguimiento.srcObject = stream;
             document.body.appendChild(videoSeguimiento);
             await videoSeguimiento.play();
@@ -632,6 +1127,8 @@
             );
             if (solicitud !== solicitudSeguimientoOcular) return;
 
+            utilidadesGestosOculares = await importarModuloTema('./gestos-ocular.mjs');
+            if (solicitud !== solicitudSeguimientoOcular) return;
             var detector = await vision.FaceLandmarker.createFromOptions(files, {
                 baseOptions: {
                     modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
@@ -648,13 +1145,15 @@
             }
 
             detectorSeguimiento = detector;
+            detectorGestosOculares = utilidadesGestosOculares.crearDetectorGestos();
+            ojosAbiertosConsecutivos = 0;
             cursorOcular = document.createElement('div');
             cursorOcular.className = 'cursor-ocular';
             cursorOcular.setAttribute('aria-hidden', 'true');
             cursorOcular.style.display = 'none';
             document.body.appendChild(cursorOcular);
             inicioSeguimientoEnCurso = false;
-            actualizarEstadoOcular('Cámara activa. Calibra la estimación de mirada para activar la selección; la bola por sí sola no selecciona.', true);
+            actualizarEstadoOcular('Cámara activa. Calibra la mirada; dos parpadeos seleccionan, asentir confirma y negar cancela o vuelve.', true);
 
             var ultimo = performance.now();
             var procesar = function () {
@@ -677,7 +1176,16 @@
                         });
 
                         var parpadeo = detectarCierreOcular(ojoIzquierdo, ojoDerecho, parpadeoAnterior);
-                        if (parpadeo && !parpadeoAnterior) registrarParpadeo(ahora);
+                        var ojosAbiertos = ojoIzquierdo < 0.35 && ojoDerecho < 0.35;
+                        var ojosNeutralesAntes = ojosAbiertosConsecutivos >= 8;
+                        if (ojosAbiertos) ojosAbiertosConsecutivos++;
+                        else ojosAbiertosConsecutivos = 0;
+                        if (
+                            parpadeo && !parpadeoAnterior && ojosNeutralesAntes &&
+                            (calibracionActual || puntosCalibracion)
+                        ) {
+                            registrarParpadeo(ahora);
+                        }
                         parpadeoAnterior = parpadeo;
 
                         if (!tieneRostro && rostroDetectadoAnteriormente !== false) {
@@ -690,29 +1198,65 @@
                         if (tieneRostro && !parpadeo) {
                             var mirada = extraerMirada(resultado.faceLandmarks[0]);
                             if (mirada) {
-                                miradaSuavizada = miradaSuavizada
-                                    ? { x: miradaSuavizada.x * 0.65 + mirada.x * 0.35, y: miradaSuavizada.y * 0.65 + mirada.y * 0.35 }
-                                    : mirada;
                                 historialMirada.push(mirada);
                                 if (historialMirada.length > 24) historialMirada.shift();
+                                var miradaFiltrada = utilidadesGestosOculares
+                                    ? utilidadesGestosOculares.medianaMirada(historialMirada.slice(-5))
+                                    : mirada;
+                                miradaSuavizada = miradaSuavizada
+                                    ? { x: miradaSuavizada.x * 0.65 + miradaFiltrada.x * 0.35, y: miradaSuavizada.y * 0.65 + miradaFiltrada.y * 0.35 }
+                                    : miradaFiltrada;
 
-                                var posicion = mapearMirada(miradaSuavizada, puntosCalibracion);
+                                var posicion = utilidadesGestosOculares.mapearMirada(miradaSuavizada, puntosCalibracion);
                                 if (posicion && cursorOcular) {
-                                    cursorOcular.style.left = (window.innerWidth * posicion.x) + 'px';
-                                    cursorOcular.style.top = (window.innerHeight * posicion.y) + 'px';
+                                    var siguienteX = window.innerWidth * posicion.x;
+                                    var siguienteY = window.innerHeight * posicion.y;
+                                    var actualX = parseFloat(cursorOcular.style.left);
+                                    var actualY = parseFloat(cursorOcular.style.top);
+                                    if (!Number.isFinite(actualX) || Math.abs(siguienteX - actualX) >= 4) {
+                                        cursorOcular.style.left = siguienteX + 'px';
+                                    }
+                                    if (!Number.isFinite(actualY) || Math.abs(siguienteY - actualY) >= 4) {
+                                        cursorOcular.style.top = siguienteY + 'px';
+                                    }
                                     cursorOcular.style.display = 'block';
                                 }
+                            }
+                            if (detectorGestosOculares && puntosCalibracion && !calibracionActual) {
+                                var gesto = detectorGestosOculares.observar(
+                                    extraerPoseCabeza(resultado.faceLandmarks[0]),
+                                    ahora
+                                );
+                                if (gesto === 'si') confirmarSeleccionOcular();
+                                if (gesto === 'no') cancelarOcularContextualmente();
                             }
                         } else if (!tieneRostro) {
                             historialMirada = [];
                             miradaSuavizada = null;
                             parpadeoAnterior = false;
+                            ojosAbiertosConsecutivos = 0;
+                            if (detectorGestosOculares) detectorGestosOculares.restablecer();
                             if (cursorOcular) cursorOcular.style.display = 'none';
+                        } else if (detectorGestosOculares && puntosCalibracion && !calibracionActual) {
+                            detectorGestosOculares.observar(null, ahora);
                         }
                     } catch (error) {
                         console.error('Error al procesar el seguimiento ocular local.', error);
-                        detenerSeguimientoOcular();
-                        actualizarEstadoOcular('El seguimiento local se detuvo por un error del detector. Puedes activarlo de nuevo.', false);
+                        var limpiezaCompleta = false;
+                        try {
+                            limpiezaCompleta = detenerSeguimientoOcular();
+                        } catch (errorLimpieza) {
+                            console.error('No fue posible completar la limpieza del seguimiento ocular.', errorLimpieza);
+                        } finally {
+                            seguimientoActivo = false;
+                            inicioSeguimientoEnCurso = false;
+                            actualizarEstadoOcular(
+                                limpiezaCompleta
+                                    ? 'El detector falló; la cámara y el modelo se detuvieron. Puedes activarlos de nuevo.'
+                                    : 'El detector falló y el seguimiento se detuvo, pero no se pudo confirmar toda la limpieza. Comprueba el indicador de cámara del navegador.',
+                                false
+                            );
+                        }
                         return;
                     }
                 }
@@ -733,52 +1277,117 @@
     }
 
     function detenerSeguimientoOcular() {
+        var limpiezaCompleta = true;
         solicitudSeguimientoOcular++;
         inicioSeguimientoEnCurso = false;
         seguimientoActivo = false;
-        if (animacionSeguimiento) cancelAnimationFrame(animacionSeguimiento);
+        if (animacionSeguimiento) {
+            try {
+                cancelAnimationFrame(animacionSeguimiento);
+            } catch (error) {
+                console.error('No fue posible cancelar el ciclo de seguimiento.', error);
+            }
+        }
         animacionSeguimiento = 0;
 
         if (pistaSeguimiento) {
-            pistaSeguimiento.getTracks().forEach(function (pista) {
-                pista.stop();
-            });
+            var pistas = [];
+            try {
+                pistas = pistaSeguimiento.getTracks();
+            } catch (error) {
+                console.error('No fue posible enumerar las pistas de la cámara.', error);
+                try {
+                    pistas = pistaSeguimiento.getVideoTracks();
+                } catch (errorAlternativo) {
+                    console.error('No fue posible enumerar la pista de video alternativa.', errorAlternativo);
+                    limpiezaCompleta = false;
+                }
+            }
+            if (pistas && typeof pistas.forEach === 'function') {
+                if (!pistas.length) limpiezaCompleta = false;
+                pistas.forEach(function (pista) {
+                    try {
+                        pista.stop();
+                    } catch (error) {
+                        limpiezaCompleta = false;
+                        console.error('No fue posible detener una pista de la cámara.', error);
+                    }
+                });
+            } else {
+                limpiezaCompleta = false;
+            }
         }
         pistaSeguimiento = null;
 
         if (detectorSeguimiento && typeof detectorSeguimiento.close === 'function') {
-            detectorSeguimiento.close();
+            try {
+                detectorSeguimiento.close();
+            } catch (error) {
+                limpiezaCompleta = false;
+                console.error('No fue posible cerrar el modelo local de seguimiento.', error);
+            }
         }
         detectorSeguimiento = null;
 
         if (videoSeguimiento) {
-            videoSeguimiento.pause();
-            videoSeguimiento.srcObject = null;
-            videoSeguimiento.remove();
+            try {
+                videoSeguimiento.pause();
+            } catch (error) {
+                limpiezaCompleta = false;
+                console.error('No fue posible pausar la vista local de cámara.', error);
+            }
+            try {
+                videoSeguimiento.srcObject = null;
+                videoSeguimiento.remove();
+            } catch (error) {
+                limpiezaCompleta = false;
+                console.error('No fue posible retirar la vista local de cámara.', error);
+            }
         }
         videoSeguimiento = null;
-        if (cursorOcular) cursorOcular.remove();
+        if (cursorOcular) {
+            try {
+                cursorOcular.remove();
+            } catch (error) {
+                console.error('No fue posible retirar el cursor ocular.', error);
+            }
+        }
         cursorOcular = null;
         if (calibracionActual) {
-            calibracionActual.capa.remove();
+            try {
+                calibracionActual.capa.remove();
+            } catch (error) {
+                console.error('No fue posible retirar la capa de calibración.', error);
+            }
             calibracionActual = null;
         }
-        if (elementoSeleccionadoOcular) elementoSeleccionadoOcular.classList.remove('seleccion-ocular');
-        if (temporizadorSeleccionOcular) window.clearTimeout(temporizadorSeleccionOcular);
+        if (elementoSeleccionadoOcular) {
+            try {
+                elementoSeleccionadoOcular.classList.remove('seleccion-ocular');
+            } catch (error) {
+                console.error('No fue posible limpiar el control ocular seleccionado.', error);
+            }
+        }
         elementoSeleccionadoOcular = null;
-        temporizadorSeleccionOcular = 0;
         parpadeosRapidos = [];
         historialMirada = [];
         miradaSuavizada = null;
         rostroDetectadoAnteriormente = null;
+        detectorGestosOculares = null;
+        ojosAbiertosConsecutivos = 0;
         puntosCalibracion = null;
         parpadeoAnterior = false;
         agregarControlesCalibracion();
         actualizarEstadoOcular('Seguimiento desactivado.', false);
+        return limpiezaCompleta;
     }
 
     agregarControlesCalibracion();
+    actualizarEstadoOcular('Seguimiento desactivado. La cámara solo se activa después de tu consentimiento.', false);
     window.addEventListener('pagehide', detenerSeguimientoOcular);
+    window.addEventListener('pagehide', function () {
+        detenerReconocimientoVoz('Micrófono apagado al salir de la página.', false);
+    });
 
     function leerTexto(texto) {
         if (!('speechSynthesis' in window) || leerClave(claveLectura, ['1']) !== '1') return;

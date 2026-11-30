@@ -21,6 +21,7 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
 
   bool _cargando = true;
   bool _sesionIniciada = false;
+  bool _objetivoGestualSeleccionado = false;
 
   @override
   void initState() {
@@ -32,7 +33,13 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
   }
 
   void _actualizarSeguimiento() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final seguimiento = SeguimientoOcularService.instance;
+    setState(() {
+      if (!seguimiento.activo || !seguimiento.calibrado) {
+        _objetivoGestualSeleccionado = false;
+      }
+    });
   }
 
   Future<void> _verificarSesion() async {
@@ -70,9 +77,10 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
     }
   }
 
-  Future<void> _alternarSeguimientoOcular() async {
-    if (SeguimientoOcularService.instance.activo) {
-      await SeguimientoOcularService.instance.detener();
+  Future<void> _activarSeguimientoOcular() async {
+    final seguimiento = SeguimientoOcularService.instance;
+    if (seguimiento.activo || seguimiento.pausado) {
+      await seguimiento.detener();
       if (mounted) setState(() {});
       return;
     }
@@ -81,11 +89,13 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Consentimiento de seguimiento ocular'),
+        title: const Text('Consentimiento para cámara y gestos'),
         content: const Text(
-          'La cámara se procesa únicamente en el dispositivo para detectar '
-          'rostro y parpadeos. No se guardan ni transmiten imágenes ni datos '
-          'faciales, y puedes detenerlo en cualquier momento.',
+          'La cámara frontal se usa solo en este dispositivo para estimar la '
+          'posición del rostro, los parpadeos y movimientos de cabeza. Las '
+          'imágenes y estimaciones son temporales: no se guardan ni transmiten. '
+          'Es una aproximación de cámara, no un control ocular preciso ni una '
+          'herramienta clínica. Puedes pausarla o desactivarla cuando quieras.',
         ),
         actions: [
           TextButton(
@@ -101,7 +111,78 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
     );
 
     if (aceptado != true) return;
-    await SeguimientoOcularService.instance.activar();
+    seguimiento.onTargetMove = (direccion) {
+      if (!mounted) return;
+      setState(() => _objetivoGestualSeleccionado = false);
+      final scope = FocusScope.of(context);
+      if (direccion == DireccionObjetivo.derecha ||
+          direccion == DireccionObjetivo.abajo) {
+        scope.nextFocus();
+      } else {
+        scope.previousFocus();
+      }
+    };
+    seguimiento.onDoubleBlink = () {
+      if (!mounted) return;
+      if (FocusManager.instance.primaryFocus?.context == null) {
+        seguimiento.estado.value =
+            'No hay un control enfocado. Mueve el rostro para cambiar el objetivo.';
+        return;
+      }
+      setState(() => _objetivoGestualSeleccionado = true);
+      seguimiento.estado.value =
+          'Objetivo seleccionado. Asiente para confirmar o niega para cancelar.';
+    };
+    seguimiento.onNodConfirm = () {
+      if (!mounted) return;
+      if (!_objetivoGestualSeleccionado) {
+        seguimiento.estado.value =
+            'Primero haz dos parpadeos para seleccionar un control.';
+        return;
+      }
+      final foco = FocusManager.instance.primaryFocus?.context;
+      if (foco == null) {
+        seguimiento.estado.value =
+            'No hay un control enfocado que se pueda confirmar.';
+        return;
+      }
+      Actions.maybeInvoke(foco, const ActivateIntent());
+      setState(() => _objetivoGestualSeleccionado = false);
+      seguimiento.estado.value =
+          'Confirmación enviada al control seleccionado.';
+    };
+    seguimiento.onShakeCancel = () {
+      if (!mounted) return;
+      if (_objetivoGestualSeleccionado) {
+        setState(() => _objetivoGestualSeleccionado = false);
+        seguimiento.estado.value =
+            'Selección cancelada. Niega otra vez para volver a la pantalla anterior.';
+        return;
+      }
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).maybePop();
+      } else {
+        seguimiento.estado.value =
+            'No hay una pantalla anterior a la que volver.';
+      }
+    };
+    await seguimiento.activar();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _establecerPreferenciaGestos(bool habilitados) async {
+    await VitaSacraApp.of(context)?.cambiarGestosHabilitados(habilitados);
+    if (!habilitados) await SeguimientoOcularService.instance.detener();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _alternarPausaSeguimiento() async {
+    final seguimiento = SeguimientoOcularService.instance;
+    if (seguimiento.pausado) {
+      await seguimiento.reanudar();
+    } else {
+      await seguimiento.pausar();
+    }
     if (mounted) setState(() {});
   }
 
@@ -364,10 +445,77 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Seguimiento ocular local'),
-            subtitle: Text(SeguimientoOcularService.instance.estado.value),
-            value: SeguimientoOcularService.instance.activo,
-            onChanged: (_) => _alternarSeguimientoOcular(),
+            title: const Text('Habilitar controles de cámara por gesto'),
+            subtitle: Semantics(
+              liveRegion: true,
+              child: Text(SeguimientoOcularService.instance.estado.value),
+            ),
+            value: aplicacion?.gestosHabilitados ?? false,
+            onChanged: _establecerPreferenciaGestos,
+          ),
+          if (aplicacion?.gestosHabilitados == true)
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: _activarSeguimientoOcular,
+                  icon: Icon(
+                    SeguimientoOcularService.instance.activo ||
+                            SeguimientoOcularService.instance.pausado
+                        ? Icons.stop
+                        : Icons.videocam_outlined,
+                  ),
+                  label: Text(
+                    SeguimientoOcularService.instance.activo ||
+                            SeguimientoOcularService.instance.pausado
+                        ? 'Desactivar cámara'
+                        : 'Activar cámara en esta sesión',
+                  ),
+                ),
+                if (SeguimientoOcularService.instance.activo ||
+                    SeguimientoOcularService.instance.pausado) ...[
+                  TextButton.icon(
+                    onPressed: _alternarPausaSeguimiento,
+                    icon: Icon(
+                      SeguimientoOcularService.instance.pausado
+                          ? Icons.play_arrow
+                          : Icons.pause,
+                    ),
+                    label: Text(
+                      SeguimientoOcularService.instance.pausado
+                          ? 'Reanudar'
+                          : 'Pausar',
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: SeguimientoOcularService.instance.recalibrar,
+                    icon: const Icon(Icons.center_focus_strong),
+                    label: const Text('Recalibrar'),
+                  ),
+                ],
+              ],
+            ),
+          const Padding(
+            padding: EdgeInsets.only(top: 4, bottom: 12),
+            child: Text(
+              'Estimación local de cámara: rostro para cambiar el objetivo, '
+              'doble parpadeo para seleccionar, asentir para confirmar y '
+              'negar para cancelar. No es control ocular preciso ni herramienta clínica.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Comandos y dictado por voz'),
+            subtitle: const Text(
+              'Permite activar el micrófono manualmente para navegar y dictar. '
+              'No se inicia automáticamente; la app no graba ni guarda audio. '
+              'El reconocimiento depende del servicio de voz del dispositivo.',
+            ),
+            value: aplicacion?.comandosVozHabilitados ?? false,
+            onChanged: (valor) async {
+              await aplicacion?.cambiarComandosVoz(valor);
+            },
           ),
           Text(
             'La apariencia seleccionada se aplica a toda la aplicación '
@@ -462,9 +610,14 @@ class _ConfiguracionViewState extends State<ConfiguracionView> {
   @override
   void dispose() {
     _authService.cerrarServicio();
+    SeguimientoOcularService.instance.onTargetMove = null;
+    SeguimientoOcularService.instance.onDoubleBlink = null;
+    SeguimientoOcularService.instance.onNodConfirm = null;
+    SeguimientoOcularService.instance.onShakeCancel = null;
     SeguimientoOcularService.instance.estado.removeListener(
       _actualizarSeguimiento,
     );
+    SeguimientoOcularService.instance.detener();
     super.dispose();
   }
 

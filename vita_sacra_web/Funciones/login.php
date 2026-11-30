@@ -486,7 +486,7 @@ if (campoGetLogin('registro') === '1') {
         href="<?php echo escaparLogin(RUTA_WEB); ?>/Recursos/Estilos/styles.css"
     >
 </head>
-<body>
+<body data-preferencias-alcance="acceso">
     <main class="contenedor acceso-auth">
         <img
             class="marca-acceso"

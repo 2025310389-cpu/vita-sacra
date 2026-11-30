@@ -16,6 +16,12 @@ function vitaSacraRenderCabecera(
     string $csrf
 ): void {
     $base = rtrim(RUTA_WEB, '/');
+    $idPreferencias = isset($_SESSION['id_usr'])
+        ? (string)(int)$_SESSION['id_usr']
+        : '';
+    $correoPreferencias = isset($_SESSION['mail'])
+        ? hash('sha256', strtolower(trim((string)$_SESSION['mail'])))
+        : '';
 
     $menus = [
         'administrador' => [
@@ -95,7 +101,11 @@ function vitaSacraRenderCabecera(
     $logo = $base . '/Recursos/Vita_Sacra/vita_sacra_logo.png';
     $esVisitante = $rol === 'visitante';
     ?>
-    <header class="cabecera-global">
+    <header
+        class="cabecera-global"
+        data-preferencias-usuario="<?php echo vitaSacraEscaparCabecera($idPreferencias); ?>"
+        data-preferencias-correo-hash="<?php echo vitaSacraEscaparCabecera($correoPreferencias); ?>"
+    >
         <a
             class="marca-global"
             href="<?php echo vitaSacraEscaparCabecera($base . '/Dashboards/dashboard_visor.php'); ?>"

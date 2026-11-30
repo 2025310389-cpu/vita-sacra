@@ -1496,6 +1496,13 @@ form > input[type="submit"] {
     font-size: 0.86rem;
 }
 
+.estado-dictado-voz {
+    grid-column: 1 / -1;
+    margin: 2px 0 0;
+    color: var(--texto-suave);
+    font-size: 0.86rem;
+}
+
 .cursor-ocular {
     position: fixed;
     z-index: 9999;
@@ -1507,6 +1514,13 @@ form > input[type="submit"] {
     box-shadow: 0 0 0 3px #9c2f23, 0 2px 10px rgb(0 0 0 / 45%);
     pointer-events: none;
     transform: translate(-50%, -50%);
+}
+
+.cursor-ocular[data-state="seleccionado"] {
+    width: 30px;
+    height: 30px;
+    background: #d78a00;
+    box-shadow: 0 0 0 5px #ffffff, 0 0 0 8px #075b82, 0 2px 12px rgb(0 0 0 / 55%);
 }
 
 .calibracion-ocular {
@@ -1525,6 +1539,17 @@ form > input[type="submit"] {
     background: #075b82;
     box-shadow: 0 0 0 5px #9c2f23, 0 2px 12px rgb(0 0 0 / 55%);
     transform: translate(-50%, -50%);
+    animation: pulso-calibracion-ocular 1.4s ease-in-out infinite;
+}
+
+@keyframes pulso-calibracion-ocular {
+    50% { box-shadow: 0 0 0 9px #9c2f23, 0 2px 12px rgb(0 0 0 / 55%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .punto-calibracion-ocular {
+        animation: none;
+    }
 }
 
 .cancelar-calibracion-ocular {
